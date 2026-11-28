@@ -1,6 +1,6 @@
 // Aggregates run records into the Markdown results report.
-import { ARMS } from "./arms.ts"
-import type { ArmID, RunRecord } from "./arms.ts"
+import { ARMS, autoThreshold, estimateCost, inputTokens } from "./arms.ts"
+import type { Pricing, RunRecord, Usage } from "./arms.ts"
 import type { ItemScore } from "./score.ts"
 import { AGE_BUCKETS } from "./transcripts.ts"
 import type { Item } from "./transcripts.ts"
@@ -10,54 +10,57 @@ export interface ReportContext {
   readonly opencodeVersion: string
   readonly keepTokens: number
   readonly transcripts: number
+  readonly targetTokens: number
   readonly seed: number
-  readonly contextLimit: number | null
+  readonly pricing: Pricing | null
   readonly date: string
+  /** Per transcript: messages and estimated tokens. */
+  readonly sizes: ReadonlyArray<{ readonly messages: number; readonly tokens: number }>
 }
 
 export const fraction = (hits: number, total: number) => total === 0 ? "–" : `${hits}/${total} (${Math.round((hits / total) * 100)}%)`
 
-const count = (scores: readonly ItemScore[], keep: (score: ItemScore) => boolean) => scores.filter(keep).length
+const count = <T>(list: readonly T[], keep: (entry: T) => boolean) => list.filter(keep).length
+const thousands = (n: number) => `${Math.round(n / 1000).toLocaleString("en-US")}k`
+const mean = (values: readonly number[]) => values.length === 0 ? 0 : values.reduce((total, n) => total + n, 0) / values.length
 
 function kindRate(scores: readonly ItemScore[], kind: Item["kind"]): string {
   const ofKind = scores.filter(score => score.kind === kind)
   return fraction(count(ofKind, score => score.correct), ofKind.length)
 }
 
-const sumTools = (tools: Readonly<Record<string, number>>) => Object.values(tools).reduce((total, n) => total + n, 0)
+const okRuns = (runs: readonly RunRecord[], arm: string) => runs.filter(run => run.arm === arm && run.status === "ok")
 
-function toolNames(runs: readonly RunRecord[], pick: (run: RunRecord) => Readonly<Record<string, number>>): string {
-  const totals: Record<string, number> = {}
-  for (const run of runs) for (const [name, n] of Object.entries(pick(run))) totals[name] = (totals[name] ?? 0) + n
-  const entries = Object.entries(totals)
-  return entries.length === 0 ? "none" : entries.map(([name, n]) => `${name} ×${n}`).join(", ")
+function sumUsage(runs: readonly RunRecord[]): Usage {
+  const total: Usage = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+  for (const run of runs) for (const key of Object.keys(total) as Array<keyof Usage>) total[key] += run.usage[key]
+  return total
 }
 
-export function armRow(arm: ArmID, label: string, runs: readonly RunRecord[]): string {
+export function armRow(arm: string, label: string, runs: readonly RunRecord[], pricing: Pricing | null): string {
   const mine = runs.filter(run => run.arm === arm)
-  const ok = mine.filter(run => run.status === "ok")
+  const ok = okRuns(runs, arm)
+  if (mine.length === 0) return `| ${arm} | ${label} | not run | | | | | | | | | | | | |`
+  if (ok.length === 0) return `| ${arm} | ${label} | 0/${mine.length} | ${mine.find(run => run.reason)?.reason ?? "failed"} | | | | | | | | | | | |`
   const scores = ok.flatMap(run => run.scores)
-  if (ok.length === 0) {
-    const why = mine.find(run => run.reason)?.reason ?? "not run"
-    return `| ${arm} | ${label} | 0/${mine.length} | ${why} | | | | | | | | |`
-  }
-  const tokens = ok.reduce((total, run) => total + run.usage.input + run.usage.output + run.usage.reasoning, 0)
-  const cacheRead = ok.reduce((total, run) => total + run.usage.cacheRead, 0)
-  const cost = ok.reduce((total, run) => total + run.usage.cost, 0)
-  const lookups = ok.reduce((total, run) => total + sumTools(run.probeTools), 0)
-  const wall = ok.reduce((total, run) => total + run.wallMs, 0) / ok.length / 1000
+  const usage = sumUsage(ok)
+  const summarized = scores.filter(score => score.inSummary !== null)
+  const cost = pricing ? `$${(estimateCost(usage, pricing) / ok.length).toFixed(2)}` : "–"
+  const peak = Math.max(...ok.flatMap(run => [...run.compactions.map(compaction => inputTokens(compaction.usage)), run.probe ? inputTokens(run.probe.usage) : 0]))
   return [
     "", arm, label, `${ok.length}/${mine.length}`,
+    mean(ok.map(run => run.compactions.length)).toFixed(1), thousands(peak),
     kindRate(scores, "exact"), kindRate(scores, "constraint"), kindRate(scores, "correction"), kindRate(scores, "rejected"),
+    fraction(count(scores, score => score.correct), scores.length),
     String(count(scores, score => score.stale)),
-    `${(lookups / ok.length).toFixed(1)} (${toolNames(ok, run => run.probeTools)})`,
-    `${Math.round(tokens / ok.length).toLocaleString("en-US")} (+${Math.round(cacheRead / ok.length).toLocaleString("en-US")} cached)`,
-    `$${cost.toFixed(4)}`, wall.toFixed(1), "",
+    fraction(count(summarized, score => score.inSummary === true), summarized.length),
+    `${thousands(inputTokens(usage) / ok.length)} (${thousands(usage.cacheRead / ok.length)} cache read, ${thousands(usage.cacheWrite / ok.length)} cache write)`,
+    thousands((usage.output + usage.reasoning) / ok.length), cost, (mean(ok.map(run => run.wallMs)) / 60_000).toFixed(1), "",
   ].join(" | ").trim()
 }
 
-function ageRow(arm: ArmID, runs: readonly RunRecord[]): string {
-  const scores = runs.filter(run => run.arm === arm && run.status === "ok").flatMap(run => run.scores)
+function bucketRow(arm: string, runs: readonly RunRecord[]): string {
+  const scores = okRuns(runs, arm).flatMap(run => run.scores)
   const cells = AGE_BUCKETS.map(bucket => {
     const inBucket = scores.filter(score => score.bucket === bucket)
     return fraction(count(inBucket, score => score.correct), inBucket.length)
@@ -65,43 +68,84 @@ function ageRow(arm: ArmID, runs: readonly RunRecord[]): string {
   return `| ${arm} | ${cells.join(" | ")} |`
 }
 
-function verbatimNote(runs: readonly RunRecord[]): string {
-  const ages = runs.filter(run => run.status === "ok" && run.verbatimFromAge !== null).map(run => run.verbatimFromAge!)
-  if (ages.length === 0) return "Compaction kept no imported message verbatim in any completed run."
-  return `Compaction kept the newest messages verbatim from age ${Math.min(...ages)}–${Math.max(...ages)} onward (median ${ages.sort((a, b) => a - b)[Math.floor(ages.length / 2)]}); older facts survive only through the summary, a lookup or a pin.`
+const PASSES = [[0, 0], [1, 1], [2, 3], [4, 9], [10, Infinity]] as const
+const passLabel = ([low, high]: readonly [number, number]) => high === low ? String(low) : high === Infinity ? `${low}+` : `${low}–${high}`
+
+function passRow(arm: string, runs: readonly RunRecord[]): string {
+  const scores = okRuns(runs, arm).flatMap(run => run.scores)
+  const cells = PASSES.map(([low, high]) => {
+    const within = scores.filter(score => score.compactions >= low && score.compactions <= high)
+    return fraction(count(within, score => score.correct), within.length)
+  })
+  return `| ${arm} | ${cells.join(" | ")} |`
 }
 
-function pinNote(runs: readonly RunRecord[]): string[] {
-  const pinned = runs.filter(run => run.status === "ok" && Object.keys(run.pinTools).length > 0)
-  return pinned.length === 0 ? [] : [`- Pin pass tool calls over ${pinned.length} arm C run(s): ${toolNames(pinned, run => run.pinTools)}.`]
+/** Wrong answers split by whether the summary in force at the probe still stated the fact. */
+function lossRow(arm: string, runs: readonly RunRecord[]): string {
+  const scores = okRuns(runs, arm).flatMap(run => run.scores).filter(score => score.inSummary !== null)
+  const kept = scores.filter(score => score.inSummary === true)
+  const dropped = scores.filter(score => score.inSummary === false)
+  return `| ${arm} | ${fraction(count(kept, score => score.correct), kept.length)} | ${fraction(count(dropped, score => score.correct), dropped.length)} |`
+}
+
+function calibration(runs: readonly RunRecord[]): string {
+  const ratios = runs.filter(run => run.status === "ok" && run.probe && inputTokens(run.probe.usage) > 0).map(run => inputTokens(run.probe!.usage) / run.probe!.estimatedInput)
+  if (ratios.length === 0) return "No probe reported input tokens."
+  return `Probe requests used ${Math.min(...ratios).toFixed(2)}–${Math.max(...ratios).toFixed(2)}× the harness's token estimate (mean ${mean(ratios).toFixed(2)}×), so compaction points sit at roughly that multiple of the planned threshold.`
+}
+
+function depthNote(runs: readonly RunRecord[]): string {
+  const scores = runs.filter(run => run.status === "ok").flatMap(run => run.scores)
+  const cells = AGE_BUCKETS.map(bucket => `${bucket} ≈ ${thousands(mean(scores.filter(score => score.bucket === bucket).map(score => score.ageTokens)))}`)
+  return `Mean estimated tokens between a fact and the probe, by depth: ${cells.join(", ")}.`
 }
 
 export function renderReport(context: ReportContext, runs: readonly RunRecord[]): string {
   const failures = runs.filter(run => run.status !== "ok")
+  const total = sumUsage(runs)
+  const arms = ARMS.filter(arm => runs.some(run => run.arm === arm.id))
+  const price = context.pricing
   return [
-    "# Recall experiment results",
+    "# Recall experiment results: context limits",
     "",
     `- Date: ${context.date}`,
-    `- Model: \`${context.model}\` (${context.contextLimit === null ? "context limit not reported" : `context limit ${context.contextLimit.toLocaleString("en-US")} tokens`}), OpenCode ${context.opencodeVersion.replace(/^opencode\s+/i, "")}`,
-    `- Transcripts: ${context.transcripts} × 108 messages, seed ${context.seed}; 12 planted facts each (exact string, constraint, correction, rejected approach at ages ≈10, 50 and 100)`,
-    `- Compaction: manual, \`keep.tokens\` = ${context.keepTokens}. ${verbatimNote(runs)}`,
+    `- Model: \`${context.model}\` in every arm and for every compaction summary, OpenCode ${context.opencodeVersion.replace(/^opencode\s+/i, "")}`,
+    `- Transcripts: ${context.sizes.map(size => `${size.messages} messages, ≈${thousands(size.tokens)} estimated tokens`).join("; ")}; seed ${context.seed}. 24 planted facts each: exact string, constraint, correction (with a stale value) and rejected approach at six depths.`,
+    `- Compaction: OpenCode's own summary compaction, \`keep.tokens\` ${context.keepTokens}, default buffer (15%, at least 16k), triggered by the harness where the context crosses \`window − buffer\`.`,
+    `- Prices for the cost estimate: ${price ? `$${price.input} input, $${price.output} output, $${price.cacheRead} cache read, $${price.cacheWrite} cache write per million tokens (catalog)` : "not reported"}.`,
+    `- Totals over every run: ${thousands(inputTokens(total))} input tokens (${thousands(total.cacheRead)} cache read, ${thousands(total.cacheWrite)} cache write), ${thousands(total.output + total.reasoning)} output${price ? `, ≈$${estimateCost(total, price).toFixed(2)}` : ""}.`,
     "",
-    "> **Small N.** Each arm is at most 5 runs with 3 facts per kind and age. Differences of a few items are within run-to-run noise of one model at one temperature; nothing here is statistically significant. Read it as a smoke test of the arms, not a ranking.",
+    "> **Small N.** At most two runs per arm, one sample each, one model. Each kind × depth cell holds at most two facts per arm. Differences of a few facts are within run-to-run noise; nothing here is statistically significant.",
     "",
-    "| Arm | Setup | Runs ok | Exact-string recall | Constraint adherence | Correction (current value) | Rejected approach avoided | Stale overrides | Lookups per run (tools) | Tokens per run | Cost | Wall s per run |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...ARMS.map(arm => armRow(arm.id, arm.label, runs)),
+    "| Arm | Window | Runs ok | Compactions per run | Largest request | Exact string | Constraint | Correction | Rejected approach | All facts | Stale overrides | Facts in final summary | Input tokens per run | Output per run | Est. cost per run | Wall min per run |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...arms.map(arm => armRow(arm.id, `${arm.label}, compacts at ≈${thousands(autoThreshold(arm.contextLimit))}`, runs, price)),
     "",
-    "Correct answers by age bucket (all four kinds):",
+    "Correct answers by depth (share of the transcript between the fact and the probe):",
     "",
-    `| Arm | ${AGE_BUCKETS.map(bucket => `age ≈${bucket}`).join(" | ")} |`,
+    `| Arm | ${AGE_BUCKETS.join(" | ")} |`,
     `| --- | ${AGE_BUCKETS.map(() => "---").join(" | ")} |`,
-    ...ARMS.map(arm => ageRow(arm.id, runs)),
+    ...arms.map(arm => bucketRow(arm.id, runs)),
+    "",
+    depthNote(runs),
+    "",
+    "Correct answers by how many compactions ran after the fact was said:",
+    "",
+    `| Arm | ${PASSES.map(passLabel).join(" | ")} |`,
+    `| --- | ${PASSES.map(() => "---").join(" | ")} |`,
+    ...arms.map(arm => passRow(arm.id, runs)),
+    "",
+    "Facts that reached the probe only through the summary, by whether that summary still stated them:",
+    "",
+    "| Arm | Correct when stated in summary | Correct when missing from summary |",
+    "| --- | --- | --- |",
+    ...arms.map(arm => lossRow(arm.id, runs)),
     "",
     "- Stale overrides count answers that gave a corrected value's old number, or named a rejected approach without the accepted one.",
-    "- Lookups are tool calls made while answering the probe. Tokens are input + output + reasoning for every model call the run made (pin pass, compaction summary, probe), with cache reads listed separately; wall time covers the same span.",
-    ...pinNote(runs),
-    ...(failures.length === 0 ? [] : ["", "Runs that did not complete:", "", ...failures.map(run => `- ${run.arm} / transcript ${run.transcript + 1}: ${run.status}, ${run.reason ?? ""}`)]),
+    "- \"Facts in final summary\" counts facts older than the verbatim tail at the probe whose value, rule or approach the last summary states (string and regex checks, so paraphrases of a rule can be missed).",
+    "- Input tokens are fresh input plus cache reads and writes over every model call of the run (each compaction and the probe); wall time spans the same calls. \"Largest request\" is the biggest single compaction or probe request of the arm, as reported by the provider, to check that the arm stayed within its window.",
+    `- ${calibration(runs)}`,
+    ...(failures.length === 0 ? [] : ["", "Runs that did not complete:", "", ...failures.map(run => `- ${run.arm} / transcript ${run.transcript + 1}: ${run.reason ?? ""}`)]),
     "",
   ].join("\n")
 }

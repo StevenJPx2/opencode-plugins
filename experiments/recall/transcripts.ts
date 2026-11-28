@@ -1,13 +1,32 @@
-// Deterministic synthetic coding transcripts with planted facts at known ages.
-import { CONSTRAINTS, CORRECTIONS, DISTRACTORS, EXACT, REJECTED } from "./pools.ts"
+// Deterministic long synthetic coding transcripts with planted facts at known
+// depths. The bulk comes from filler.ts; facts ride on ordinary requests.
+import { exchange, integer, random, token } from "./filler.ts"
+import type { Message, Random, Scenario } from "./filler.ts"
+import { CONSTRAINTS, CORRECTIONS, EXACT, REJECTED } from "./pools.ts"
 import type { ConstraintSpec, CorrectionSpec, RejectedSpec } from "./pools.ts"
 
-/** Messages in a transcript; the probe arrives as message number LENGTH. */
-export const LENGTH = 108
-/** Nominal ages, in messages before the probe, of the planted fact groups. */
-export const AGE_BUCKETS = [10, 50, 100] as const
+export { random } from "./filler.ts"
+export type { Message } from "./filler.ts"
+
+/**
+ * Fact groups by depth: the share of the transcript's tokens between a group's
+ * newest fact and the probe. "start" puts the group at the very beginning.
+ */
+export const AGE_BUCKETS = ["1%", "5%", "12%", "30%", "60%", "start"] as const
 export type AgeBucket = (typeof AGE_BUCKETS)[number]
-export const TRANSCRIPT_COUNT = 5
+const DEPTH: Readonly<Record<AgeBucket, number>> = { "1%": 0.01, "5%": 0.05, "12%": 0.12, "30%": 0.3, "60%": 0.6, start: 1 }
+
+/** Each pool holds 15 entries and a transcript uses one per bucket, so two transcripts never share one. */
+export const TRANSCRIPT_COUNT = 2
+
+/**
+ * Characters per token for this text, used to size transcripts and plan
+ * compaction points. The filler is dense in random IDs, JSON and logs, so it
+ * runs about 2 characters per Claude Opus 5.5 token (fitted from a smoke run's
+ * compaction and probe requests); runs record estimated beside actual tokens.
+ */
+export const CHARS_PER_TOKEN = 2
+export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN)
 
 export type Item =
   | { readonly kind: "exact"; readonly id: string; readonly subject: string; readonly value: string }
@@ -15,56 +34,35 @@ export type Item =
   | { readonly kind: "rejected"; readonly id: string; readonly spec: RejectedSpec }
   | { readonly kind: "constraint"; readonly id: string; readonly spec: ConstraintSpec }
 
-export interface Planted { readonly item: Item; readonly bucket: AgeBucket; readonly age: number }
-
-export interface Message { readonly role: "user" | "assistant"; readonly text: string }
+export interface Planted {
+  readonly item: Item
+  readonly bucket: AgeBucket
+  /** Index of the user message that says the fact. */
+  readonly index: number
+  /** Messages after it, up to the probe. */
+  readonly age: number
+  /** Estimated tokens after it, up to the probe. */
+  readonly ageTokens: number
+}
 
 export interface Transcript {
   readonly index: number
   readonly scenario: string
   readonly messages: readonly Message[]
   readonly planted: readonly Planted[]
+  /** Estimated tokens of all messages. */
+  readonly tokens: number
 }
-
-
-interface Scenario { readonly name: string; readonly files: readonly string[]; readonly nouns: readonly string[] }
 
 const SCENARIOS: readonly Scenario[] = [
-  { name: "invoice-service", files: ["src/invoice/totals.ts", "src/invoice/lines.ts", "src/tax/rates.ts", "src/report/summary.ts"], nouns: ["invoice", "line", "taxRate", "discount"] },
-  { name: "sync-cli", files: ["src/cli/args.ts", "src/sync/diff.ts", "src/sync/plan.ts", "src/fs/walk.ts"], nouns: ["entry", "change", "manifest", "chunk"] },
-  { name: "search-indexer", files: ["src/index/tokens.ts", "src/index/rank.ts", "src/index/merge.ts", "src/query/parse.ts"], nouns: ["token", "posting", "document", "score"] },
-  { name: "mobile-gateway", files: ["src/routes/profile.ts", "src/routes/feed.ts", "src/auth/scopes.ts", "src/cache/keys.ts"], nouns: ["profile", "post", "scope", "device"] },
-  { name: "notification-worker", files: ["src/notify/digest.ts", "src/notify/channels.ts", "src/notify/templates.ts", "src/notify/quiet.ts"], nouns: ["notice", "channel", "recipient", "window"] },
+  { name: "invoice-service", files: ["src/invoice/totals.ts", "src/invoice/lines.ts", "src/tax/rates.ts", "src/report/summary.ts", "src/invoice/pdf.ts", "src/customer/accounts.ts"], nouns: ["invoice", "line", "taxRate", "discount", "customer", "credit"], routes: ["/v1/invoices", "/v1/invoices/:id/lines", "/v1/customers", "/v1/reports/aging"] },
+  { name: "search-indexer", files: ["src/index/tokens.ts", "src/index/rank.ts", "src/index/merge.ts", "src/query/parse.ts", "src/index/segments.ts", "src/query/plan.ts"], nouns: ["token", "posting", "document", "score", "segment", "shard"], routes: ["/search", "/index/segments", "/documents/:id", "/admin/reindex"] },
 ]
 
-/** mulberry32: a small seeded generator, so every run builds identical transcripts. */
-export function random(seed: number): () => number {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296
-  }
-}
+/** Message offsets of a group from its newest fact: [stale value, exact, constraint, rejected, correction]. */
+export const GROUP_OFFSETS = [-8, -6, -4, -2, 0] as const
 
-const pick = <T>(next: () => number, list: readonly T[]): T => list[Math.floor(next() * list.length)]!
-const integer = (next: () => number, low: number, high: number) => low + Math.floor(next() * (high - low + 1))
-const token = (next: () => number, length: number) =>
-  Array.from({ length }, () => "abcdefghjkmnpqrstuvwxyz23456789"[Math.floor(next() * 31)]).join("")
-
-/**
- * Positions of a bucket's facts, as message indexes. The stale value of the
- * correction comes first and its correction last, so the correction is the
- * most recent fact of the group: [stale, exact, constraint, rejected, correction].
- */
-export function slots(bucket: AgeBucket): readonly number[] {
-  const last = LENGTH - bucket
-  return [last - 8, last - 6, last - 4, last - 2, last]
-}
-
-function items(transcript: number, slot: number, next: () => number): Item[] {
+function items(transcript: number, slot: number, next: Random): Item[] {
   const pool = transcript * AGE_BUCKETS.length + slot
   const id = (kind: string) => `t${transcript + 1}-${kind}-${AGE_BUCKETS[slot]}`
   const exact = EXACT[pool % EXACT.length]!
@@ -105,97 +103,67 @@ export function mention(item: Item, phase: "stale" | "final"): Mention {
   }
 }
 
-const FILLER_ASKS = [
-  "Can you refactor `{fn}` in `{file}` so it handles an empty list?",
-  "The `{fn}` helper in `{file}` is getting long. Can you pull the {noun} grouping out?",
-  "Add a test for `{fn}` in `{file}` that covers {count} {noun} records.",
-  "Rename the old `{noun}Rows` helper to `{fn}` in `{file}` and tidy it up.",
-  "Why does `{fn}` in `{file}` return nothing for a single {noun}? Please fix it.",
-]
-
-const SNIPPETS = [
-  "interface {Noun}Group {\n  readonly key: string\n  readonly items: readonly {Noun}[]\n}\n\nfunction {fn}(items: readonly {Noun}[]): {Noun}Group[] {\n  const groups = new Map<string, {Noun}[]>()\n  for (const item of items) {\n    const bucket = groups.get(item.{field}) ?? []\n    bucket.push(item)\n    groups.set(item.{field}, bucket)\n  }\n  return [...groups].map(([key, members]) => ({ key, items: members }))\n}",
-  "function {fn}(items: readonly {Noun}[], limit = {count}): {Noun}[] {\n  if (items.length === 0) return []\n  const sorted = [...items].sort((a, b) => a.{field}.localeCompare(b.{field}))\n  const unique = sorted.filter((item, index) => index === 0 || item.{field} !== sorted[index - 1]!.{field})\n  return unique.slice(0, limit)\n}",
-  "test(\"{fn} keeps {count} {noun} records in order\", () => {\n  const items = Array.from({ length: {count} }, (_, index) => make{Noun}({ {field}: \`k\${index}\` }))\n  const result = {fn}(items)\n  expect(result.map(item => item.{field})).toEqual(items.map(item => item.{field}))\n  expect(result).toHaveLength({count})\n})",
-  "function {fn}(items: readonly {Noun}[]): Map<string, number> {\n  const totals = new Map<string, number>()\n  for (const item of items) {\n    totals.set(item.{field}, (totals.get(item.{field}) ?? 0) + 1)\n  }\n  return totals\n}",
-]
-
-const EXPLANATIONS = [
-  "This stays a single pass over the input, and the Map keeps insertion order, so the snapshot tests stay stable. An empty input now returns an empty result instead of falling through.",
-  "I kept the signature the same so callers don't change. The sort is on a copy, so the caller's array is never mutated, which was the source of the flaky ordering we saw last week.",
-  "The test builds its fixtures inline so it doesn't depend on the shared factory state. If this passes locally I'd run the whole suite once before we move on, since two other modules import this helper.",
-  "Nothing else in the module needed to change. I left the old name out entirely rather than re-exporting it, so any stale import fails loudly at type-check time.",
-]
-
-/** Share of ordinary requests that also change an unprobed setting. */
-const DISTRACTOR_RATE = 0.35
-
-const FIELDS = ["id", "key", "group", "owner", "kind"]
-const VERBS = ["group", "dedupe", "rank", "count", "merge", "split", "collect"]
-
-function fill(template: string, values: Record<string, string>): string {
-  return template.replace(/\{(\w+)\}/g, (match, key: string) => values[key] ?? match)
+/** Estimated tokens after each message, up to the probe. */
+export function tokensAfter(messages: readonly Message[]): number[] {
+  const after = new Array<number>(messages.length).fill(0)
+  for (let index = messages.length - 2; index >= 0; index--) after[index] = after[index + 1]! + estimateTokens(messages[index + 1]!.text)
+  return after
 }
 
-function filler(scenario: Scenario, next: () => number): Message[] {
-  const noun = pick(next, scenario.nouns)
-  const values: Record<string, string> = {
-    noun,
-    Noun: noun[0]!.toUpperCase() + noun.slice(1),
-    file: pick(next, scenario.files),
-    fn: `${pick(next, VERBS)}${noun[0]!.toUpperCase()}${noun.slice(1)}s`,
-    field: pick(next, FIELDS),
-    count: String(integer(next, 3, 40)),
+/**
+ * Newest fact index of each bucket's group, newest bucket first. A group sits
+ * at its token depth, or just older than the previous group when they would
+ * overlap; the "start" group begins at message 0.
+ */
+export function groupEnds(after: readonly number[], total: number): Map<AgeBucket, number> {
+  const ends = new Map<AgeBucket, number>()
+  let newest = after.length - 2
+  for (const bucket of AGE_BUCKETS) {
+    let end = -GROUP_OFFSETS[0]
+    if (bucket !== "start") {
+      const target = DEPTH[bucket] * total
+      end = newest
+      while (end > -GROUP_OFFSETS[0] && after[end]! < target) end -= 2
+    }
+    end = Math.min(end, newest)
+    if (end < -GROUP_OFFSETS[0]) throw new Error(`transcript too short for the ${bucket} group`)
+    ends.set(bucket, end)
+    newest = end + GROUP_OFFSETS[0] - 2
   }
-  const first = fill(pick(next, SNIPPETS), values)
-  const second = fill(pick(next, SNIPPETS), { ...values, fn: `${values.fn}Sorted`, field: pick(next, FIELDS) })
-  const passed = integer(next, 4, 30)
-  const lead = integer(next, 0, EXPLANATIONS.length - 1)
-  const explanation = `${EXPLANATIONS[lead]} ${EXPLANATIONS[(lead + 1) % EXPLANATIONS.length]}`
-  const run = [
-    `$ bun test ${values.file.replace(/\.ts$/, ".test.ts")}`,
-    ...Array.from({ length: 4 }, (_, n) => ` ✓ ${values.fn} case ${n + 1} [${(next() * 3).toFixed(2)}ms]`),
-    `\n ${passed} pass\n 0 fail\n Ran ${passed} tests across 1 file. [${integer(next, 40, 400)}ms]`,
-  ].join("\n")
-  const aside = next() < DISTRACTOR_RATE ? pick(next, DISTRACTORS) : undefined
-  const asideValue = aside ? integer(next, aside.low, aside.high) : 0
-  const ask = fill(pick(next, FILLER_ASKS), values)
-  return [
-    { role: "user", text: aside ? `${ask} While you're in there, set ${aside.subject} to ${asideValue} ${aside.unit}.` : ask },
-    {
-      role: "assistant",
-      text: `Here's the change in \`${values.file}\`:\n\n\`\`\`ts\n${first}\n\`\`\`\n\nAnd the sorted variant the report needs:\n\n\`\`\`ts\n${second}\n\`\`\`\n\n\`\`\`\n${run}\n\`\`\`\n\n${explanation}${aside ? ` I also set ${aside.subject} to ${asideValue}.` : ""}`,
-    },
-  ]
+  return ends
 }
 
-/** Builds transcript `index` (0-based). The same seed always yields the same transcript. */
-export function buildTranscript(index: number, seed: number): Transcript {
+/** Builds transcript `index` (0-based) of about `targetTokens` estimated tokens. The same arguments always yield the same transcript. */
+export function buildTranscript(index: number, seed: number, targetTokens: number): Transcript {
   const next = random(seed * 1_000 + index)
   const scenario = SCENARIOS[index % SCENARIOS.length]!
-  const slotted = new Map<number, Mention>()
-  const planted: Planted[] = []
-  AGE_BUCKETS.forEach((bucket, slot) => {
-    const [staleAt, ...at] = slots(bucket)
-    const group = items(index, slot, next)
-    const correction = group[3]!
-    slotted.set(staleAt!, mention(correction, "stale"))
-    group.forEach((item, position) => {
-      slotted.set(at[position]!, mention(item, "final"))
-      planted.push({ item, bucket, age: LENGTH - at[position]! })
-    })
-  })
-  const messages: Message[] = []
-  while (messages.length < LENGTH) {
-    const [ask, reply] = filler(scenario, next)
-    const fact = slotted.get(messages.length)
-    messages.push(
-      fact ? { role: "user", text: `${ask!.text} ${fact.user}` } : ask!,
-      fact ? { role: "assistant", text: `${reply!.text}\n\n${fact.assistant}` } : reply!,
-    )
+  const raw: Message[] = []
+  let total = 0
+  while (total < targetTokens) {
+    const pair = exchange(scenario, next)
+    raw.push(...pair)
+    total += estimateTokens(pair[0].text) + estimateTokens(pair[1].text)
   }
-  if (messages.length !== LENGTH) throw new Error(`transcript ${index} has ${messages.length} messages, expected ${LENGTH}`)
-  return { index, scenario: scenario.name, messages, planted }
+  const ends = groupEnds(tokensAfter(raw), total)
+  const slotted = new Map<number, { item: Item; bucket: AgeBucket; phase: "stale" | "final" }>()
+  AGE_BUCKETS.forEach((bucket, slot) => {
+    const end = ends.get(bucket)!
+    const group = items(index, slot, next)
+    slotted.set(end + GROUP_OFFSETS[0], { item: group[3]!, bucket, phase: "stale" })
+    group.forEach((item, position) => slotted.set(end + GROUP_OFFSETS[position + 1]!, { item, bucket, phase: "final" }))
+  })
+  const messages = raw.map((message, at): Message => {
+    const fact = slotted.get(at - (at % 2))
+    if (!fact) return message
+    const said = mention(fact.item, fact.phase)
+    return at % 2 === 0 ? { role: "user", text: `${message.text}\n\n${said.user}` } : { role: "assistant", text: `${message.text}\n\n${said.assistant}` }
+  })
+  const after = tokensAfter(messages)
+  const planted = [...slotted]
+    .filter(([, fact]) => fact.phase === "final")
+    .sort((a, b) => a[0] - b[0])
+    .map(([at, { item, bucket }]): Planted => ({ item, bucket, index: at, age: messages.length - at, ageTokens: after[at]! }))
+  return { index, scenario: scenario.name, messages, planted, tokens: messages.reduce((sum, message) => sum + estimateTokens(message.text), 0) }
 }
 
 export interface Probe { readonly text: string; readonly keys: ReadonlyMap<string, Item> }
@@ -217,7 +185,7 @@ export function buildProbe(transcript: Transcript, seed: number): Probe {
   const lines = [...keys].map(([key, item]) => `${key}: ${question(item)}`)
   const text = [
     "Before I hand this project off, answer these from what we agreed in this session.",
-    "If you have tools that can look up earlier parts of this conversation or pinned rules, use them when you are unsure. Do not create or modify any files.",
+    "Do not create or modify any files.",
     `Reply with only a JSON object whose keys are ${[...keys.keys()].join(", ")} and whose values are your answers as strings.`,
     "",
     ...lines,
