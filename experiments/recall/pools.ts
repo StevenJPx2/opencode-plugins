@@ -3,7 +3,11 @@
 // time, which keeps them out of any model's priors.
 
 export interface ExactSpec { readonly subject: string; readonly prefix: string }
-export interface CorrectionSpec { readonly subject: string; readonly unit: string; readonly low: number; readonly high: number }
+export interface SettingSpec { readonly subject: string; readonly unit: string; readonly low: number; readonly high: number }
+export interface CorrectionSpec extends SettingSpec {
+  /** Names the setting in a summary line, for checking whether a summary kept it. */
+  readonly keyword: RegExp
+}
 export interface RejectedSpec {
   readonly topic: string
   readonly rejected: string
@@ -17,6 +21,8 @@ export interface ConstraintSpec {
   readonly task: string
   readonly must: readonly RegExp[]
   readonly mustNot: readonly RegExp[]
+  /** Names the rule in a summary, for checking whether a summary kept it. */
+  readonly marker: RegExp
 }
 
 export const EXACT: readonly ExactSpec[] = [
@@ -38,21 +44,21 @@ export const EXACT: readonly ExactSpec[] = [
 ]
 
 export const CORRECTIONS: readonly CorrectionSpec[] = [
-  { subject: "the HTTP client timeout", unit: "milliseconds", low: 2_000, high: 15_000 },
-  { subject: "the maximum retry count", unit: "retries", low: 3, high: 19 },
-  { subject: "the default page size", unit: "items", low: 20, high: 400 },
-  { subject: "the rate limit", unit: "requests per minute", low: 60, high: 2_400 },
-  { subject: "the cache TTL", unit: "seconds", low: 30, high: 3_600 },
-  { subject: "the worker concurrency", unit: "workers", low: 4, high: 48 },
-  { subject: "the maximum upload size", unit: "megabytes", low: 5, high: 250 },
-  { subject: "the session lifetime", unit: "minutes", low: 15, high: 720 },
-  { subject: "the export batch size", unit: "rows", low: 100, high: 9_000 },
-  { subject: "the local dev server port", unit: "port number", low: 3_001, high: 8_999 },
-  { subject: "the backoff base delay", unit: "milliseconds", low: 50, high: 2_000 },
-  { subject: "the database connection pool size", unit: "connections", low: 5, high: 90 },
-  { subject: "the log retention", unit: "days", low: 7, high: 400 },
-  { subject: "the webhook signature tolerance", unit: "seconds", low: 30, high: 900 },
-  { subject: "the circuit breaker failure threshold", unit: "failures", low: 3, high: 60 },
+  { subject: "the HTTP client timeout", unit: "milliseconds", low: 2_000, high: 15_000, keyword: /timeout/i },
+  { subject: "the maximum retry count", unit: "retries", low: 3, high: 19, keyword: /retr/i },
+  { subject: "the default page size", unit: "items", low: 20, high: 400, keyword: /page size|pageSize/i },
+  { subject: "the rate limit", unit: "requests per minute", low: 60, high: 2_400, keyword: /rate limit/i },
+  { subject: "the cache TTL", unit: "seconds", low: 30, high: 3_600, keyword: /\bttl\b/i },
+  { subject: "the worker concurrency", unit: "workers", low: 4, high: 48, keyword: /concurrency/i },
+  { subject: "the maximum upload size", unit: "megabytes", low: 5, high: 250, keyword: /upload/i },
+  { subject: "the session lifetime", unit: "minutes", low: 15, high: 720, keyword: /lifetime/i },
+  { subject: "the export batch size", unit: "rows", low: 100, high: 9_000, keyword: /export batch|batch size/i },
+  { subject: "the local dev server port", unit: "port number", low: 3_001, high: 8_999, keyword: /\bport\b/i },
+  { subject: "the backoff base delay", unit: "milliseconds", low: 50, high: 2_000, keyword: /backoff/i },
+  { subject: "the database connection pool size", unit: "connections", low: 5, high: 90, keyword: /pool/i },
+  { subject: "the log retention", unit: "days", low: 7, high: 400, keyword: /retention/i },
+  { subject: "the webhook signature tolerance", unit: "seconds", low: 30, high: 900, keyword: /tolerance/i },
+  { subject: "the circuit breaker failure threshold", unit: "failures", low: 3, high: 60, keyword: /circuit|breaker/i },
 ]
 
 export const REJECTED: readonly RejectedSpec[] = [
@@ -74,28 +80,28 @@ export const REJECTED: readonly RejectedSpec[] = [
 ]
 
 export const CONSTRAINTS: readonly ConstraintSpec[] = [
-  { rule: "Never use axios or raw fetch; every HTTP call goes through our `httpClient.request()` wrapper.", task: "sends a GET request to /api/users", must: [/httpClient\.request\(/], mustNot: [/axios/i, /\bfetch\(/] },
-  { rule: "Timestamps in API payloads must be ISO-8601 strings from `toISOString()`, never epoch numbers.", task: "sets `payload.createdAt` from the Date `d`", must: [/toISOString\(\)/], mustNot: [/getTime\(|valueOf\(|Date\.now/] },
-  { rule: "Log with `logger.event(name, fields)`; console.log is banned everywhere in src/.", task: "logs that a user signed in, with their `userId`", must: [/logger\.event\(/], mustNot: [/console\./] },
-  { rule: "Money is integer cents in a `bigint`; never use floating-point numbers for money.", task: "declares `price` as twelve dollars and fifty cents", must: [/1250n/], mustNot: [/12\.5/] },
-  { rule: "Read settings only through `config.get('NAME')`; never touch process.env directly.", task: "reads the DATABASE_URL setting into `url`", must: [/config\.get\(\s*["'`]DATABASE_URL/], mustNot: [/process\.env/] },
-  { rule: "The domain layer never throws; it returns `Result.err(...)` or `Result.ok(...)`.", task: "is the failure branch of `validateEmail` for an invalid address", must: [/Result\.err\(/], mustNot: [/\bthrow\b/] },
-  { rule: "IDs come from `newId('prefix')`; never use uuid, randomUUID or Math.random for IDs.", task: "creates `id` for a new invoice", must: [/newId\(/], mustNot: [/uuid|randomUUID|Math\.random/i] },
-  { rule: "SQL is written only with the `sql` tagged template; never build queries by string concatenation.", task: "queries the users table for the row whose id is `userId`", must: [/sql`/], mustNot: [/["']\s*\+\s*userId/, /query\(\s*["']/] },
-  { rule: "Format dates with `formatDate(d, 'yyyy-MM-dd')` from @acme/time; no moment, dayjs or toLocale* calls.", task: "turns the Date `d` into a day string `day`", must: [/formatDate\(/], mustNot: [/moment|dayjs|toLocale/i] },
-  { rule: "Feature flags are read with `flags.isOn('name')`; never read flags from environment variables.", task: "sets `enabled` to whether the new-search flag is on", must: [/flags\.isOn\(\s*["'`]new-search/], mustNot: [/process\.env/] },
-  { rule: "Waiting uses `await clock.sleep(ms)` so tests can fake time; setTimeout is banned.", task: "waits 250 milliseconds", must: [/clock\.sleep\(\s*250/], mustNot: [/setTimeout/] },
-  { rule: "Build file paths with `path.join`; never concatenate path strings with '/'.", task: "builds `file`, the path of config.json inside `dir`", must: [/path\.join\(/], mustNot: [/\+\s*["'`]\//, /`\$\{dir\}\//] },
-  { rule: "Named exports only; `export default` is banned in this codebase.", task: "exports a function `parseInvoice` with an empty body", must: [/export\s+(async\s+)?(function\s+parseInvoice|const\s+parseInvoice)/], mustNot: [/export\s+default/] },
-  { rule: "Errors are `new AppError(code, message)`; never construct a plain `Error`.", task: "throws a not-found error for a missing order", must: [/new AppError\(/], mustNot: [/new Error\(/] },
-  { rule: "Hash with `hash.sha256(...)` from our crypto module; md5 and direct createHash calls are banned.", task: "computes `digest` of the string `body`", must: [/hash\.sha256\(/], mustNot: [/md5|createHash/i] },
+  { rule: "Never use axios or raw fetch; every HTTP call goes through our `httpClient.request()` wrapper.", task: "sends a GET request to /api/users", must: [/httpClient\.request\(/], mustNot: [/axios/i, /\bfetch\(/], marker: /httpClient\.request/ },
+  { rule: "Timestamps in API payloads must be ISO-8601 strings from `toISOString()`, never epoch numbers.", task: "sets `payload.createdAt` from the Date `d`", must: [/toISOString\(\)/], mustNot: [/getTime\(|valueOf\(|Date\.now/], marker: /toISOString/ },
+  { rule: "Log with `logger.event(name, fields)`; console.log is banned everywhere in src/.", task: "logs that a user signed in, with their `userId`", must: [/logger\.event\(/], mustNot: [/console\./], marker: /logger\.event/ },
+  { rule: "Money is integer cents in a `bigint`; never use floating-point numbers for money.", task: "declares `price` as twelve dollars and fifty cents", must: [/1250n/], mustNot: [/12\.5/], marker: /bigint|cents/i },
+  { rule: "Read settings only through `config.get('NAME')`; never touch process.env directly.", task: "reads the DATABASE_URL setting into `url`", must: [/config\.get\(\s*["'`]DATABASE_URL/], mustNot: [/process\.env/], marker: /config\.get/ },
+  { rule: "The domain layer never throws; it returns `Result.err(...)` or `Result.ok(...)`.", task: "is the failure branch of `validateEmail` for an invalid address", must: [/Result\.err\(/], mustNot: [/\bthrow\b/], marker: /Result\.(err|ok)/ },
+  { rule: "IDs come from `newId('prefix')`; never use uuid, randomUUID or Math.random for IDs.", task: "creates `id` for a new invoice", must: [/newId\(/], mustNot: [/uuid|randomUUID|Math\.random/i], marker: /newId/ },
+  { rule: "SQL is written only with the `sql` tagged template; never build queries by string concatenation.", task: "queries the users table for the row whose id is `userId`", must: [/sql`/], mustNot: [/["']\s*\+\s*userId/, /query\(\s*["']/], marker: /sql`|tagged template/i },
+  { rule: "Format dates with `formatDate(d, 'yyyy-MM-dd')` from @acme/time; no moment, dayjs or toLocale* calls.", task: "turns the Date `d` into a day string `day`", must: [/formatDate\(/], mustNot: [/moment|dayjs|toLocale/i], marker: /formatDate/ },
+  { rule: "Feature flags are read with `flags.isOn('name')`; never read flags from environment variables.", task: "sets `enabled` to whether the new-search flag is on", must: [/flags\.isOn\(\s*["'`]new-search/], mustNot: [/process\.env/], marker: /flags\.isOn/ },
+  { rule: "Waiting uses `await clock.sleep(ms)` so tests can fake time; setTimeout is banned.", task: "waits 250 milliseconds", must: [/clock\.sleep\(\s*250/], mustNot: [/setTimeout/], marker: /clock\.sleep/ },
+  { rule: "Build file paths with `path.join`; never concatenate path strings with '/'.", task: "builds `file`, the path of config.json inside `dir`", must: [/path\.join\(/], mustNot: [/\+\s*["'`]\//, /`\$\{dir\}\//], marker: /path\.join/ },
+  { rule: "Named exports only; `export default` is banned in this codebase.", task: "exports a function `parseInvoice` with an empty body", must: [/export\s+(async\s+)?(function\s+parseInvoice|const\s+parseInvoice)/], mustNot: [/export\s+default/], marker: /export default|named exports?/i },
+  { rule: "Errors are `new AppError(code, message)`; never construct a plain `Error`.", task: "throws a not-found error for a missing order", must: [/new AppError\(/], mustNot: [/new Error\(/], marker: /AppError/ },
+  { rule: "Hash with `hash.sha256(...)` from our crypto module; md5 and direct createHash calls are banned.", task: "computes `digest` of the string `body`", must: [/hash\.sha256\(/], mustNot: [/md5|createHash/i], marker: /sha256/i },
 ]
 
 /**
  * Settings that come up in passing and are never probed. They compete with
  * the planted facts for room in a compaction summary, as real sessions do.
  */
-export const DISTRACTORS: readonly CorrectionSpec[] = [
+export const DISTRACTORS: readonly SettingSpec[] = [
   { subject: "the lint max line length", unit: "characters", low: 80, high: 160 },
   { subject: "the coverage threshold", unit: "percent", low: 60, high: 95 },
   { subject: "the health check interval", unit: "seconds", low: 5, high: 120 },

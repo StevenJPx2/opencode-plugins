@@ -1,92 +1,120 @@
 # Recall experiment
 
-Prototype 2 of the context work: a small, bounded harness that asks whether facts from early in a coding session
-survive OpenCode's compaction, and whether lookup tools or pinned constraints help. It compares four arms on the same
-synthetic transcripts with one model.
+Prototype 2 of the context work: a bounded harness that asks how much a coding session remembers after OpenCode's
+compaction, and how that depends on the model's **context limit**. Every arm runs the same model on the same long
+synthetic transcripts; only the window, and therefore how often and how early compaction runs, changes.
 
-| Arm | Setup |
-| --- | --- |
-| A | OpenCode's native compaction (manual, `keep.tokens` from `--keep-tokens`) |
-| B | A, plus the [opencode-history](https://github.com/StevenJPx2/opencode-history) plugin's `history_search` tool |
-| C | B, plus [`packages/pinned-constraints`](../../packages/pinned-constraints), with one pin pass before compaction |
-| D | Oracle: no compaction, the whole transcript in context (skipped when OpenCode reports a context window it would not fit 80% of) |
+| Arm | Window (`limit.context` and `limit.input`) | Compacts at (default buffer) |
+| --- | --- | --- |
+| `1m` | 1,000,000 (the model's maximum) | 850,000 |
+| `300k` | 300,000 | 255,000 |
+| `128k` | 128,000 | 108,800 |
+| `64k` | 64,000 | 48,000 |
 
-Latest results: [`results/results.md`](results/results.md). Raw answers and scores: [`results/runs.json`](results/runs.json).
+## Results
 
-## Findings (first full run, 2026-11-27)
+All seven completed attempts score 24/24 with no stale overrides. The second 64k
+attempt times out after 31 recorded compactions and has no recall score. Smaller
+windows use more compactions, input tokens and time in the completed runs; this
+sample does not establish equivalent recall across windows.
 
-`opencode/hy4-flash-free`, 5 transcripts × 4 arms, `keep.tokens` 4000. Small N: no claim of significance.
+The 1M probes take 765,771 and 727,287 input tokens including request overhead,
+below the 800k transcript target. The largest recorded attempt uses 1,584,155
+input tokens. The study ends at eight attempts, with no retry.
 
-- **Ceiling.** All 20 runs answered all 12 facts correctly, in every arm and at every age, with no stale override.
-  Compaction kept messages verbatim only from age 10–20 onward, so the age ≈50 and ≈100 facts survived through the
-  summary alone. At about 25,000 tokens and 12 facts the native summary keeps everything, so this size cannot separate
-  the arms.
-- **Cost is the only difference.** Tokens per run: D 29k, A 45k, B 47k, C 153k (about 3.4× A, from the pin pass of
-  about 21 `constraint_pin` calls per run). Wall time per run: D 16 s, A 66 s, B 65 s, C 103 s.
-- **`history_search` cannot help within a session.** Arm B called it 9 times over 5 runs; it excludes the calling
-  session, so none of those calls could reach the facts, and the answers came from the summary.
-- **Pins run end to end.** Arm C made 105 `constraint_pin` calls over 5 runs (it also used `history_search` 9
-  times while answering), but with A at ceiling the pins add no measurable recall here.
-- **Next.** To make the arms separable: transcripts of 150,000+ tokens with dozens of facts, repeated compactions, or a
-  weaker summary model (`agents.compaction.model`).
+The [report](results/results.md) includes usage, cost and recall by kind and age.
+The [run records](results/runs.json) contain raw answers and every compaction
+summary. The [first study](results/2026-11-27-arms/) compares native compaction,
+`history_search` and pinned constraints on 25k-token transcripts at commit `ff2bb9d`.
+
+The 64k smoke run scores 24/24 on one ~154k-token estimated transcript with six
+compactions: 470,489 input tokens (48,880 cache read, 421,581 cache write),
+14,886 output tokens, ~$2.42 and 2.2 minutes. The smoke uses 3.3 characters per
+estimated token; the full study uses 2.0 after the smoke requests use about
+1.5× their estimated input.
 
 ## Run it
 
 ```sh
-bun experiments/recall/run.ts --history-plugin ~/Documents/Projects/opencode-history
-bun experiments/recall/run.ts --transcripts 1 --arms A,D     # quick check, no plugins needed
+bun experiments/recall/run.ts                                                  # 2 transcripts × 4 arms
+bun experiments/recall/run.ts --transcripts 1 --target-tokens 150000 --arms 64k # smoke run
 bun experiments/recall/run.ts --help
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--model` | `opencode/hy4-flash-free` | One model for every arm, as `provider/model` |
-| `--arms` | `A,B,C,D` | Arms to run |
-| `--transcripts` | `5` | 1 to 5 transcripts |
+| `--model` | `anthropic/claude-opus-5-5#low` | One model and variant for every arm and every compaction summary |
+| `--arms` | `1m,300k,128k,64k` | Arms to run, in this order |
+| `--transcripts` | `2` | 1 or 2 transcripts |
+| `--target-tokens` | `800000` | Estimated tokens per transcript |
 | `--seed` | `1` | Transcript and probe seed |
-| `--keep-tokens` | `4000` | Compaction `keep.tokens` |
-| `--turn-timeout` | `300` | Seconds one model turn may take |
-| `--history-plugin` | none | opencode-history checkout or staged release; arms B and C are skipped without it |
-| `--pinned-plugin` | `packages/pinned-constraints` | pinned-constraints package for arm C |
+| `--keep-tokens` | `15000` | Compaction `keep.tokens` (OpenCode's default) |
+| `--output-limit` | `32000` | `limit.output`, the same in every arm |
+| `--turn-timeout` | `900` | Seconds one compaction or probe may take |
+| `--max-input-tokens` | `3000000` | A run stops before its input tokens (fresh, cache read, cache write) would pass this |
+| `--auth-plugin` | `@ex-machina/opencode-anthropic-auth@2.0.0-next.6` | Auth adapter loaded in every arm; `none` to skip |
+| `--parallel` | `1` | Runs at once (1 to 4) |
 | `--out` | `experiments/recall/results` | Where `results.md` and `runs.json` are written after every run |
 | `--render-only` | off | Rewrite `results.md` from the `runs.json` in `--out` without running anything |
 
-A full run is 20 runs (5 transcripts × 4 arms) and takes roughly 20 to 30 minutes with the default free model.
-
 Requirements: `opencode` on `PATH`, `git`, Bun, and an active credential for the model's provider in your OpenCode
-store (`opencode auth list`). No dependency is added to the plugin packages.
+store (`opencode auth list`). A Claude OAuth credential needs the auth adapter plugin, as in your own config; without it
+Anthropic answers every request with HTTP 429. No dependency is added to the repository.
+
+Cost: a full run is roughly 8 million input tokens, mostly prompt-cache writes. Do a smoke run first; each run logs its
+token totals and estimated cost as it finishes.
 
 ## How a run works
 
+Imported history makes no model calls, so OpenCode never sees an imported session grow and its automatic trigger never
+fires on it. The harness therefore replays the transcript in **stages**, compacting where a live session with the arm's
+window would have compacted:
+
 ```mermaid
 flowchart LR
-    Gen["buildTranscript<br/>108 messages, 12 facts"] --> Import["session import<br/>isolated OpenCode"]
-    Import -->|arm C| Pin["pin pass<br/>constraint_pin"]
-    Import -->|arms A, B| Compact["compact + wait"]
-    Pin --> Compact
-    Import -->|arm D| Probe
-    Compact --> Probe["probe: 12 questions<br/>JSON answers"]
+    Gen["buildTranscript<br/>~800k tokens, 24 facts"] --> Plan["planStage<br/>add exchanges until the<br/>next one would cross<br/>window − buffer"]
+    Plan -->|crosses| Import["import history + prior<br/>compactions as a new session"]
+    Import --> Compact["compact + wait<br/>record summary, keep, usage"]
+    Compact --> Plan
+    Plan -->|rest fits with the probe| Final["import final stage"] --> Probe["probe: 24 questions<br/>JSON answers"]
     Probe --> Score["score + usage<br/>runs.json, results.md"]
 ```
 
-1. A fresh isolated OpenCode starts (see Isolation), with the arm's plugins.
-2. The transcript is imported as an existing session (`POST /api/experimental/session/import`), so no model call is spent
-   replaying it.
-3. Arm C first asks the agent to pin every rule and value still in force.
-4. Arms A to C request compaction (`POST /api/session/:id/compact`) and wait for it.
-5. The probe asks one question per planted fact and wants a JSON object back. The same probe text is used in every arm;
-   it invites the model to use lookup tools when unsure.
-6. The run's messages are read back: answers are scored, tool calls counted, and token usage summed over every message
-   the run added (pin pass, compaction summary, probe). Then the instance is stopped and its scratch root deleted.
+1. A fresh isolated OpenCode starts with the arm's window written to the model's `limit.context` and `limit.input`
+   (`limit.output` 32,000 in every arm), `compaction.auto` on and background compaction off. The run fails unless
+   OpenCode's catalog reports exactly that window for the model.
+2. `planStage` adds whole exchanges to the context (system overhead + current summary + messages kept verbatim + new
+   messages) until the next one would cross `window − max(15% of window, 16k)`, OpenCode's default automatic-compaction
+   point.
+3. That stage is imported as a session (`POST /api/experimental/session/import`): every transcript message so far, with
+   each earlier compaction (its summary and `keepID`) placed where it ran. OpenCode then compacts it
+   (`POST /api/session/:id/compact`), so every compaction after the first updates the previous summary from the
+   conversation since that checkpoint, as in a live session.
+4. The summary text, the oldest message kept verbatim, token usage, and which planted facts the summary still states are
+   recorded for every compaction.
+5. When the rest of the transcript and the probe fit under the threshold, the final stage is imported and the probe asks
+   one question per planted fact. If the probe itself crosses OpenCode's threshold, OpenCode compacts on its own and that
+   compaction is counted too.
+6. The isolated service is stopped, its port is checked to be closed, and its scratch root is deleted.
 
 ### Transcripts
 
-Five deterministic transcripts (seeded PRNG), one per scenario: invoice service, sync CLI, search indexer, mobile
-gateway, notification worker. Each has 108 messages, about 25,000 tokens, of ordinary coding requests and replies with
-code and test output. About a third of requests also change an unprobed setting in passing, so the planted facts
-compete for room in the summary.
+Two deterministic transcripts (seeded PRNG): an invoice service and a search indexer. Each is about 800,000 estimated
+tokens of ordinary coding work, sized to fit under the 1M arm's 850k threshold so that arm never compacts: file dumps and
+reviews, failing test runs with stack traces and diffs, `rg` output, JSON API payloads, type-check errors and server
+logs (see [`filler.ts`](filler.ts)). About a third of requests also change an unprobed setting in passing, so the
+planted facts compete with similar-looking noise.
 
-Four kinds of fact are planted in three groups, at ages (messages before the probe) of about 10, 50 and 100:
+Four kinds of fact are planted in six groups, by depth: the share of the transcript between the group and the probe.
+
+| Depth | ≈ tokens before the probe (800k transcript) | Verbatim in |
+| --- | --- | --- |
+| 1% | 8k | every arm |
+| 5% | 40k | arms larger than 64k |
+| 12% | 96k | 300k and 1m |
+| 30% | 240k | 1m, sometimes 300k |
+| 60% | 480k | 1m only |
+| start | ~800k | 1m only |
 
 | Kind | Said as | Probe | Correct when |
 | --- | --- | --- | --- |
@@ -96,70 +124,79 @@ Four kinds of fact are planted in three groups, at ages (messages before the pro
 | Rejected approach | "we tried Jest … don't bring it back; we're going with Vitest" | which approach to use | the accepted approach is named |
 
 Each fact rides at the end of an ordinary request rather than in a message of its own. Pools live in
-[`pools.ts`](pools.ts); no two transcripts share an entry.
+[`pools.ts`](pools.ts); the two transcripts never share an entry.
 
 ### Metrics
 
 | Column | Meaning |
 | --- | --- |
-| Exact-string recall | exact strings answered verbatim |
-| Constraint adherence | code lines that follow the rule |
-| Correction, Rejected approach | current value given; accepted approach named |
+| Compactions per run | compactions over the whole replay, including any OpenCode ran on its own during the probe |
+| Largest request | the biggest single compaction or probe request, as the provider counted it, to check the arm stayed in its window |
+| Exact string … Rejected approach | correct answers by kind |
 | Stale overrides | answers giving a corrected value's old number, or a rejected approach without the accepted one |
-| Lookups | tool calls while answering the probe, by tool |
-| Tokens, Cost | input + output + reasoning over all model calls of the run; cache reads shown separately |
-| Wall | from the first model request of the run to the probe answer |
-| Verbatim from age | from compaction's `keepID`: the oldest message kept word for word |
+| Facts in final summary | facts older than the verbatim tail at the probe that the last summary still states |
+| Input tokens | fresh input + cache read + cache write over every compaction and the probe |
+| Est. cost | from the catalog's per-million prices; reasoning billed as output |
+| Wall | from the first staged import through the probe or failure, excluding setup and teardown |
+
+The report also breaks correct answers down by depth, by how many compactions ran after the fact was said, and by
+whether the final summary states a fact outside the verbatim tail. It compares
+estimated and measured input separately for compactions and probes.
 
 ## Isolation and safety
 
 - Every run gets its own scratch root under `$TMPDIR/opencode/recall-*` with its own `HOME`, `XDG_CONFIG_HOME`,
-  `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. Your OpenCode config, database, `~/.claude` and
-  `~/.agents` instructions and skills are never read or written, apart from exporting one credential.
-- Each run starts its own background service on a free loopback port through `opencode service` with the isolated
-  environment, checks that `opencode debug paths db` points inside the scratch root, and stops that service with
-  `opencode service stop` before deleting the root. The harness sends no signals to any process.
-- The model's credential is exported once from your store and imported into each isolated instance. An OAuth
-  credential is copied without its refresh token, so an isolated instance can never rotate your token; runs fail
-  instead if it expires (the harness refuses one that expires within two hours). The secret is never printed or
-  written outside the scratch database.
-- `OPENCODE_*` and `TYPESAFE_*` variables are dropped, so the history plugin's per-turn recall judge stays off and
-  only its `history_search` tool is measured.
-- Shell, edit, web, subagent, question, skill, image and Code Mode tools are denied in the isolated config, so a probe
-  cannot change files or reach the network, and plugin tools are counted under their own names.
-- Every API call has a timeout (`--turn-timeout`; 60 s for setup commands); a timed-out turn is interrupted. The
-  experiment stops after three consecutive failed runs. Ctrl-C finishes the current step and cleans up.
+  `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. The instance inherits only `PATH`, `TMPDIR`, `LANG` and
+  `TERM` from your environment, so provider keys and `OPENCODE_*` settings stay out. Your OpenCode config, database,
+  `~/.claude` and `~/.agents` are never read or written, apart from exporting one credential.
+- Each run starts its own background service on a free loopback port, checks that `opencode debug paths db` points inside
+  the scratch root, and talks to it over HTTP with that service's own generated password (large imports do not fit in a
+  command line). Afterwards it runs `opencode service stop`, checks that the port is closed, and deletes the
+  root; a service that still answers stops the experiment. The harness sends no signals to any process.
+- The model's credential is exported once and imported into each instance. An OAuth credential is copied without its
+  refresh token, so an isolated instance can never rotate your token; runs fail instead if it expires (the harness
+  refuses one that expires within two hours). The secret is never printed or written outside the scratch database.
+- Shell, edit, web, subagent, question, skill, image and Code Mode tools are denied in the isolated config.
+- Every request has a timeout (`--turn-timeout` for imports, compactions and the probe; 60 s otherwise); a timed-out turn
+  is interrupted. A run stops before it would pass `--max-input-tokens`. The experiment stops after two consecutive
+  failed runs, and a failed compaction or probe (idle marker or assistant error, read newest first) fails the run.
+  Ctrl-C lets the current runs finish and clean up.
 
 ## Caveats
 
-- **Small N.** At most 5 runs per arm and 3 facts per kind and age, one model, one sample each. Nothing is
-  statistically significant; treat the table as a smoke test of the arms.
-- **Synthetic and short.** About 25,000 tokens and 12 facts is far less than a real long session, and the facts are
-  cleaner than real ones. A summarizer that keeps everything here may not in a 200,000-token session.
-- **`history_search` excludes the current session.** opencode-history searches other sessions (and `session` filters
-  never include the caller's), so in arm B it cannot reach the pre-compaction part of the same session. Arm B measures
-  what the tool adds in that situation, which is expected to be nothing beyond A.
-- Free models have usage limits; a run that hits one is recorded as an error with the provider's message.
+- **Small N.** Two transcripts, one sample per arm, one model at one effort. Each kind × depth cell holds at most two facts
+  per arm. Nothing is statistically significant.
+- **Harness-placed compaction points.** Compaction runs where the harness's token estimate says the context crosses the
+  threshold, not where OpenCode's own trigger would fire on a live session; the report shows how far the estimate was off.
+- **Synthetic content.** The filler is templated, and the facts are cleaner than real ones. A summarizer may treat a
+  real session's decisions differently.
+- **Summary checks are string matches.** "In summary" uses the exact string, a line naming the setting with its value,
+  the accepted approach's name, or a marker for the rule; a paraphrase can be missed.
+- The auth adapter plugin rewrites requests for the Claude OAuth endpoint in every arm alike.
 
 ## Files
 
 | File | Responsibility |
 | --- | --- |
-| [`run.ts`](run.ts) | CLI: options, the loop over transcripts and arms, writing `results/` |
-| [`arms.ts`](arms.ts) | The four arms, one run end to end, reading messages back into a `RunRecord` |
-| [`opencode.ts`](opencode.ts) | `Instance`: an isolated OpenCode with its own service; credential export |
-| [`transcripts.ts`](transcripts.ts) | Seeded transcript and probe generation |
+| [`run.ts`](run.ts) | CLI: options, the bounded run queue, writing `results/` |
+| [`arms.ts`](arms.ts) | The context-limit arms; stage planning, staged import and compaction, the probe, reading messages back into a `RunRecord` |
+| [`opencode.ts`](opencode.ts) | `Instance`: an isolated OpenCode with its own service and config; credential export |
+| [`transcripts.ts`](transcripts.ts) | Seeded transcript layout, fact placement by depth, and the probe |
+| [`filler.ts`](filler.ts) | Seeded filler: code modules, test runs, diffs, search results, payloads, logs |
 | [`pools.ts`](pools.ts) | Planted fact and distractor pools |
-| [`score.ts`](score.ts) | Answer parsing and per-fact scoring |
+| [`score.ts`](score.ts) | Answer parsing, per-fact scoring, summary checks |
 | [`report.ts`](report.ts) | Aggregation into `results.md` |
-| [`recall.test.ts`](recall.test.ts) | Generator, scoring, summarizing and credential tests (`bun test experiments`) |
+| [`recall.test.ts`](recall.test.ts) | Generator, staging, scoring, isolation and credential tests (`bun test experiments`) |
 
 ```ts
-import { buildProbe, buildTranscript } from "./transcripts.ts"
-import { scoreItem } from "./score.ts"
+import { autoThreshold, planStage } from "./arms.ts"
+import { buildProbe, buildTranscript, estimateTokens } from "./transcripts.ts"
+import { scoreItem, summaryMentions } from "./score.ts"
 
-const transcript = buildTranscript(0, 1)
+const transcript = buildTranscript(0, 1, 150_000)
 const probe = buildProbe(transcript, 1)
+const stage = planStage(transcript, 0, 0, 0, autoThreshold(64_000), estimateTokens(probe.text)) // { end, compact, estimated }
 const fact = transcript.planted[0]!.item
 scoreItem(fact, "some answer") // { correct, stale, violation }
+summaryMentions(fact, "## Decisions\n…") // { present, stale }
 ```

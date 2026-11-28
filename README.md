@@ -17,8 +17,8 @@ A Bun/TypeScript workspace for the small OpenCode plugins that used to live in d
 
 ## Experiments
 
-- [experiments/recall](experiments/recall): a bounded harness comparing native compaction, `history_search` and
-  pinned constraints on synthetic coding transcripts, with its latest results.
+- [experiments/recall](experiments/recall): a bounded harness that measures recall
+  in long synthetic coding sessions at 1M, 300k, 128k and 64k context limits.
 
 ## Larger plugins
 
