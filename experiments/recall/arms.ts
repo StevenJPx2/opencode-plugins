@@ -450,4 +450,3 @@ export function summarize(arm: Arm, transcript: Transcript, messages: readonly A
   })
   return { ...base, arm: arm.id, transcript: transcript.index, status: "ok", scores, reply, probeTools: countTools(turn), usage, compactions, probe: { estimatedInput: outcome.estimated, usage: probeUsage }, verbatimFromAge }
 }
-
