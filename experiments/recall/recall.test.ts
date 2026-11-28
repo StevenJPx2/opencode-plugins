@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { ARMS, autoThreshold, compactionRecord, emptyUsage, importMessages, importedIndex, planStage, summarize, turnFailure, REQUEST_OVERHEAD } from "./arms.ts"
 import type { ApiMessage, CompactionRecord } from "./arms.ts"
 import { accessOnly, instanceConfig, isolatedEnv, parseModel } from "./opencode.ts"
-import { armRow } from "./report.ts"
+import { armRow, renderReport } from "./report.ts"
 import { parseAnswers, scoreItem, summaryMentions } from "./score.ts"
 import { CONSTRAINTS, REJECTED } from "./pools.ts"
 import { AGE_BUCKETS, GROUP_OFFSETS, TRANSCRIPT_COUNT, buildProbe, buildTranscript, estimateTokens, mention } from "./transcripts.ts"
@@ -207,10 +207,22 @@ describe("runs", () => {
     expect(run.scores.map(score => score.compactions)).toEqual(first.planted.map(({ index }) => index < at ? 1 : 0))
     expect(run.scores.map(score => score.inSummary)).toEqual(first.planted.map(({ item, age }) => age > 30 ? item.kind === "exact" : null))
     expect(run.probe).toEqual({ estimatedInput: 9_000, usage: { input: 100, output: 10, reasoning: 5, cacheRead: 50, cacheWrite: 20, cost: 0 } })
-    expect(summarize(ARMS[3]!, first, messages.slice(0, 1), outcome)).toMatchObject({ status: "error", reason: "empty probe reply" })
+    const failed = summarize(ARMS[3]!, first, messages.slice(0, 1), outcome)
+    expect(failed).toMatchObject({ status: "error", reason: "empty probe reply" })
     // 100k-token transcript: the start, 60% and 30% groups (12 facts, 3 exact strings) are older than the 30-message tail.
     expect(armRow("64k", "label", [run], { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 })).toBe(
       "| 64k | label | 1/1 | 1.0 | 1k | 6/6 (100%) | 0/6 (0%) | 0/6 (0%) | 0/6 (0%) | 6/24 (25%) | 0 | 3/12 (25%) | 1k (0k cache read, 0k cache write) | 0k | $0.00 | 0.0 |")
+    const baseline = summarize(ARMS[0]!, first, messages, { ...outcome, priorCompactions: [], priorUsage: emptyUsage() })
+    const report = renderReport({
+      model: "anthropic/claude-opus-5-5#low", opencodeVersion: "v2.4.1", keepTokens: 15_000,
+      transcripts: 1, targetTokens: TARGET, seed: 1, pricing: null, date: "2026-11-28",
+      sizes: [{ messages: first.messages.length, tokens: first.tokens }],
+    }, [baseline, run, failed])
+    expect(report).toContain("Measured 1M probe input with no compaction, including request overhead: transcript 1: 170.")
+    expect(report).toContain("| 1/2 | 1.0 | 1k | 6/6 (100%)")
+    expect(report).toContain("1 compactions, 1,000 input (0 cache read, 0 cache write), 0 output tokens")
+    expect(report).toContain("empty probe reply")
+    expect(report).toContain("No recall score.")
   })
 })
 

@@ -11,10 +11,27 @@ synthetic transcripts; only the window, and therefore how often and how early co
 | `128k` | 128,000 | 108,800 |
 | `64k` | 64,000 | 48,000 |
 
-Latest results: [`results/results.md`](results/results.md). Raw answers, scores and every compaction summary:
-[`results/runs.json`](results/runs.json). The first study (native compaction vs. `history_search` vs. pinned
-constraints on 25k-token transcripts, all at ceiling) is archived in [`results/2026-11-27-arms/`](results/2026-11-27-arms/);
-it was produced by the harness at commit `ff2bb9d`.
+## Results
+
+All seven completed attempts score 24/24 with no stale overrides. The second 64k
+attempt times out after 31 recorded compactions and has no recall score. Smaller
+windows use more compactions, input tokens and time in the completed runs; this
+sample does not establish equivalent recall across windows.
+
+The 1M probes take 765,771 and 727,287 input tokens including request overhead,
+below the 800k transcript target. The largest recorded attempt uses 1,584,155
+input tokens. The study ends at eight attempts, with no retry.
+
+The [report](results/results.md) includes usage, cost and recall by kind and age.
+The [run records](results/runs.json) contain raw answers and every compaction
+summary. The [first study](results/2026-11-27-arms/) compares native compaction,
+`history_search` and pinned constraints on 25k-token transcripts at commit `ff2bb9d`.
+
+The 64k smoke run scores 24/24 on one ~154k-token estimated transcript with six
+compactions: 470,489 input tokens (48,880 cache read, 421,581 cache write),
+14,886 output tokens, ~$2.42 and 2.2 minutes. The smoke uses 3.3 characters per
+estimated token; the full study uses 2.0 after the smoke requests use about
+1.5× their estimated input.
 
 ## Run it
 
@@ -120,11 +137,11 @@ Each fact rides at the end of an ordinary request rather than in a message of it
 | Facts in final summary | facts older than the verbatim tail at the probe that the last summary still states |
 | Input tokens | fresh input + cache read + cache write over every compaction and the probe |
 | Est. cost | from the catalog's per-million prices; reasoning billed as output |
-| Wall | from the first compaction request to the probe answer |
+| Wall | from the first staged import through the probe or failure, excluding setup and teardown |
 
 The report also breaks correct answers down by depth, by how many compactions ran after the fact was said, and by
-whether the final summary still stated a fact the model had to recall through it. It closes with the ratio of reported
-to estimated probe tokens, which calibrates where the planned compaction points really fell.
+whether the final summary states a fact outside the verbatim tail. It compares
+estimated and measured input separately for compactions and probes.
 
 ## Isolation and safety
 

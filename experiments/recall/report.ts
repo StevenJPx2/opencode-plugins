@@ -21,7 +21,8 @@ export interface ReportContext {
 export const fraction = (hits: number, total: number) => total === 0 ? "–" : `${hits}/${total} (${Math.round((hits / total) * 100)}%)`
 
 const count = <T>(list: readonly T[], keep: (entry: T) => boolean) => list.filter(keep).length
-const thousands = (n: number) => `${Math.round(n / 1000).toLocaleString("en-US")}k`
+const number = (n: number) => n.toLocaleString("en-US")
+const thousands = (n: number) => `${number(Math.round(n / 1000))}k`
 const mean = (values: readonly number[]) => values.length === 0 ? 0 : values.reduce((total, n) => total + n, 0) / values.length
 
 function kindRate(scores: readonly ItemScore[], kind: Item["kind"]): string {
@@ -88,10 +89,18 @@ function lossRow(arm: string, runs: readonly RunRecord[]): string {
   return `| ${arm} | ${fraction(count(kept, score => score.correct), kept.length)} | ${fraction(count(dropped, score => score.correct), dropped.length)} |`
 }
 
-function calibration(runs: readonly RunRecord[]): string {
-  const ratios = runs.filter(run => run.status === "ok" && run.probe && inputTokens(run.probe.usage) > 0).map(run => inputTokens(run.probe!.usage) / run.probe!.estimatedInput)
-  if (ratios.length === 0) return "No probe reported input tokens."
-  return `Probe requests used ${Math.min(...ratios).toFixed(2)}–${Math.max(...ratios).toFixed(2)}× the harness's token estimate (mean ${mean(ratios).toFixed(2)}×), so compaction points sit at roughly that multiple of the planned threshold.`
+function calibration(label: string, requests: readonly { usage: Usage; estimatedInput: number }[]): string {
+  const ratios = requests.filter(request => request.estimatedInput > 0 && inputTokens(request.usage) > 0)
+    .map(request => inputTokens(request.usage) / request.estimatedInput)
+  if (ratios.length === 0) return `No ${label.toLowerCase()} recorded input tokens.`
+  return `${label} used ${Math.min(...ratios).toFixed(2)}–${Math.max(...ratios).toFixed(2)}× the estimated input (mean ${mean(ratios).toFixed(2)}×).`
+}
+
+function failedRunNote(run: RunRecord, price: Pricing | null): string {
+  const usage = run.usage
+  const input = `${number(inputTokens(usage))} input (${number(usage.cacheRead)} cache read, ${number(usage.cacheWrite)} cache write)`
+  const cost = price ? `, ≈$${estimateCost(usage, price).toFixed(2)}` : ""
+  return `- ${run.arm} / transcript ${run.transcript + 1}: ${run.reason ?? "Failed."} No recall score. Recorded: ${run.compactions.length} compactions, ${input}, ${number(usage.output + usage.reasoning)} output tokens${cost}; ${(run.wallMs / 60_000).toFixed(1)} min elapsed.`
 }
 
 function depthNote(runs: readonly RunRecord[]): string {
@@ -105,17 +114,30 @@ export function renderReport(context: ReportContext, runs: readonly RunRecord[])
   const total = sumUsage(runs)
   const arms = ARMS.filter(arm => runs.some(run => run.arm === arm.id))
   const price = context.pricing
+  const complete = runs.filter(run => run.status === "ok")
+  const compactions = runs.flatMap(run => run.compactions)
+  const probes = complete.flatMap(run => run.probe ? [run.probe] : [])
+  const fullProbes = complete.flatMap(run => run.arm === "1m" && run.compactions.length === 0 && run.probe
+    ? [`transcript ${run.transcript + 1}: ${number(inputTokens(run.probe.usage))}`] : [])
+  const matched = compactions.reduce((n, c) => n + c.factsPresent.length, 0)
+  const eligible = compactions.reduce((n, c) => n + c.factsEligible, 0)
+  const stale = compactions.reduce((n, c) => n + c.factsStale.length, 0)
   return [
     "# Recall experiment results: context limits",
     "",
     `- Date: ${context.date}`,
     `- Model: \`${context.model}\` in every arm and for every compaction summary, OpenCode ${context.opencodeVersion.replace(/^opencode\s+/i, "")}`,
     `- Transcripts: ${context.sizes.map(size => `${size.messages} messages, ≈${thousands(size.tokens)} estimated tokens`).join("; ")}; seed ${context.seed}. 24 planted facts each: exact string, constraint, correction (with a stale value) and rejected approach at six depths.`,
+    ...(fullProbes.length === 0 ? [] : [
+      `- Transcript target: ${number(context.targetTokens)} tokens. Measured 1M probe input with no compaction, including request overhead: ${fullProbes.join("; ")}.`,
+    ]),
     `- Compaction: OpenCode's own summary compaction, \`keep.tokens\` ${context.keepTokens}, default buffer (15%, at least 16k), triggered by the harness where the context crosses \`window − buffer\`.`,
     `- Prices for the cost estimate: ${price ? `$${price.input} input, $${price.output} output, $${price.cacheRead} cache read, $${price.cacheWrite} cache write per million tokens (catalog)` : "not reported"}.`,
-    `- Totals over every run: ${thousands(inputTokens(total))} input tokens (${thousands(total.cacheRead)} cache read, ${thousands(total.cacheWrite)} cache write), ${thousands(total.output + total.reasoning)} output${price ? `, ≈$${estimateCost(total, price).toFixed(2)}` : ""}.`,
+    `- Recorded totals over all attempts: ${thousands(inputTokens(total))} input tokens (${thousands(total.cacheRead)} cache read, ${thousands(total.cacheWrite)} cache write), ${thousands(total.output + total.reasoning)} output${price ? `, ≈$${estimateCost(total, price).toFixed(2)}` : ""}.`,
     "",
-    "> **Small N.** At most two runs per arm, one sample each, one model. Each kind × depth cell holds at most two facts per arm. Differences of a few facts are within run-to-run noise; nothing here is statistically significant.",
+    `> **Small N.** ${context.transcripts} synthetic transcript${context.transcripts === 1 ? "" : "s"}, at most one attempt per transcript per arm, and one model at one effort. These results do not establish equivalent recall or reliability across windows.`,
+    "",
+    "Recall and per-run averages below use completed runs only.",
     "",
     "| Arm | Window | Runs ok | Compactions per run | Largest request | Exact string | Constraint | Correction | Rejected approach | All facts | Stale overrides | Facts in final summary | Input tokens per run | Output per run | Est. cost per run | Wall min per run |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -135,7 +157,7 @@ export function renderReport(context: ReportContext, runs: readonly RunRecord[])
     `| --- | ${PASSES.map(() => "---").join(" | ")} |`,
     ...arms.map(arm => passRow(arm.id, runs)),
     "",
-    "Facts that reached the probe only through the summary, by whether that summary still stated them:",
+    "Facts outside the verbatim tail at the probe, by whether the final summary states them:",
     "",
     "| Arm | Correct when stated in summary | Correct when missing from summary |",
     "| --- | --- | --- |",
@@ -143,9 +165,21 @@ export function renderReport(context: ReportContext, runs: readonly RunRecord[])
     "",
     "- Stale overrides count answers that gave a corrected value's old number, or named a rejected approach without the accepted one.",
     "- \"Facts in final summary\" counts facts older than the verbatim tail at the probe whose value, rule or approach the last summary states (string and regex checks, so paraphrases of a rule can be missed).",
-    "- Input tokens are fresh input plus cache reads and writes over every model call of the run (each compaction and the probe); wall time spans the same calls. \"Largest request\" is the biggest single compaction or probe request of the arm, as reported by the provider, to check that the arm stayed within its window.",
-    `- ${calibration(runs)}`,
-    ...(failures.length === 0 ? [] : ["", "Runs that did not complete:", "", ...failures.map(run => `- ${run.arm} / transcript ${run.transcript + 1}: ${run.reason ?? ""}`)]),
+    ...(compactions.length === 0 ? [] : [
+      `- Across ${compactions.length} recorded summaries, ${fraction(matched, eligible)} eligible fact mentions match and ${stale} are stale. Counts include repeated mentions of the same fact. See [runs.json](runs.json) for every summary and its matched fact IDs.`,
+    ]),
+    "- Input tokens include fresh input, cache reads and cache writes. Output includes reasoning. Wall time covers staged replay from the first import through the probe or failure, excluding setup and teardown.",
+    "- \"Largest request\" is the largest provider-reported compaction or probe input among completed runs in that arm.",
+    `- ${calibration("Compaction requests", compactions)}`,
+    `- ${calibration("Completed probes", probes)}`,
+    ...(failures.length === 0 ? [] : [
+      "",
+      "## Incomplete attempts",
+      "",
+      "Recorded totals include partial usage. Work not returned by failed or timed-out calls is not measured.",
+      "",
+      ...failures.map(run => failedRunNote(run, price)),
+    ]),
     "",
   ].join("\n")
 }
