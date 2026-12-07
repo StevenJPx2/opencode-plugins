@@ -6,7 +6,6 @@ A Bun/TypeScript workspace for the small OpenCode plugins that used to live in d
 
 | Package | Plugin id | Description |
 | --- | --- | --- |
-| packages/artifacts | artifacts | Publish, edit and delete HTML or Markdown artifacts served from a local preview server and at.stjhn.xyz; Mermaid fences render as inline SVG via Ondine. |
 | packages/ntfy-notify | ntfy-notify | Send ntfy notifications for pending permissions, questions and session completions. |
 | packages/openai-context-limit | openai-context-limit | Restore models.dev context limits for OpenAI models clamped by ChatGPT OAuth. |
 | packages/quick-quote | quick-quote | TUI plugin that inserts random literary quotes as blockquotes. |
