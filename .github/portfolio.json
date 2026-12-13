@@ -1,0 +1,18 @@
+{
+  "name": "OpenCode Plugins",
+  "body": [
+    "A **Bun workspace** of seven small OpenCode plugins, each one package, sharing one install, test run and typecheck.",
+    "**Todos** reminds the agent to carry on when it stops with todos still open; **pinned constraints** keeps a user's rules in their **exact words** on every request and restores them after compaction.",
+    "**ntfy notifications** for questions, permissions and finished sessions, **OCR** for PDFs the agent reads, and a fix that restores the real **context limits** of OpenAI models.",
+    "An **experiment harness** that measures recall in long synthetic coding sessions at 1M, 300k, 128k and 64k context limits."
+  ],
+  "areas": [
+    "developer-tools",
+    "ai-agents"
+  ],
+  "technologies": {
+    "add": [
+      "opencode"
+    ]
+  }
+}
