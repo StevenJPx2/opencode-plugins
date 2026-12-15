@@ -96,6 +96,7 @@ describe("mobile-notify", () => {
     const h = harness({ ses_top: { title: "Top" } })
     const cleanup = await plugin.setup(h.context)
     await h.pairPhone()
+    await settle(5)
     const newest = await h.pairPhone()
     h.push({ id: id(), type: "session.inbox.enqueued", data: { sessionID: "ses_top", inboxID: "i1", item: { type: "user", payload: {} } } })
     h.push({ id: id(), type: "session.execution.failed", data: { sessionID: "ses_top", error: { message: "boom" } } })
