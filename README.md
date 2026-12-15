@@ -6,7 +6,7 @@ A Bun/TypeScript workspace for the small OpenCode plugins that used to live in d
 
 | Package | Plugin id | Description |
 | --- | --- | --- |
-| packages/ntfy-notify | ntfy-notify | Send ntfy notifications for pending permissions, questions and session completions. |
+| packages/mobile-notify | opencode-notify-callback | Push encrypted OpenCode iOS notifications for completions, questions and pending approvals in every session, falling back to ntfy. Forked from the unlicensed opencode-mobile-notifications, so not MIT. |
 | packages/openai-context-limit | openai-context-limit | Restore models.dev context limits for OpenAI models clamped by ChatGPT OAuth. |
 | packages/quick-quote | quick-quote | TUI plugin that inserts random literary quotes as blockquotes. |
 | packages/codemode-only | codemode-only | Move direct tools into Code Mode while keeping question and todowrite direct. |
@@ -39,4 +39,4 @@ Notes:
 
 - `@opencode/plugin` is pinned to 2.0.12; `packages/pinned-constraints` pins 2.4.1 for session instruction entries.
 - Plugins are consumed from this checkout via explicit paths and are not published to npm.
-- Licensed MIT.
+- Licensed MIT, except `packages/mobile-notify/src`, forked from the unlicensed opencode-mobile-notifications.
