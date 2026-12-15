@@ -5,7 +5,8 @@
  * Changes from upstream: every top-level session notifies on its own, not only ones prompted from the phone.
  * It notifies when a run ends, when a question form opens and when a permission is pending (after a short
  * settle, so auto-approved ones stay quiet). Sessions the phone never prompted go to the newest phone that paired
- * and skip the model-written summary (set `generate: "all"` to keep it). With no live pairing, or when the relay
+ * and skip the model-written summary (set `generate: "all"` to keep it); their body is the first paragraph of
+ * the final reply, truncated. With no live pairing, or when the relay
  * refuses, it falls back to ntfy (see ntfy.ts), replacing the ntfy-notify plugin.
  *
  * Per-prompt completion callbacks.
@@ -56,12 +57,14 @@ const warn = (message: string) => console.warn(`[opencode-notify-callback] ${mes
  * listening beside the new one, and each copy sees every event: without one claim per event, each sent its
  * own notification for the same run.
  */
-type Shared = { claims: Map<string, number>; messaged: Set<string>; memory: Map<string, unknown> }
+type Shared = { claims: Map<string, number>; messaged: Set<string>; memory: Map<string, unknown>; replies: Map<string, string> }
 const shared: Shared = ((globalThis as { __opencodeNotifyCallback?: Shared }).__opencodeNotifyCallback ??= {
   claims: new Map(),
   messaged: new Set(),
   memory: new Map(),
+  replies: new Map(),
 })
+shared.replies ??= new Map()
 /** True for the first caller per key; synchronous, so no other copy can interleave. */
 const claim = (key: string) => {
   const now = Date.now()
@@ -218,8 +221,13 @@ export default Plugin.define({
         if (generated?.notify === false) return undefined
         if (generated) return { title: generated.title, body: generated.body }
       }
-      return fallback(status, session?.title, limits)
+      const reply = replies.get(sessionID)
+      const paragraph = status === "succeeded" && reply ? firstParagraph(reply) : ""
+      const base = fallback(status, session?.title, limits)
+      return paragraph ? { title: base.title, body: clip(paragraph, limits.body) } : base
     }
+    /** Each session's latest assistant text block this run; the last one is the final reply. */
+    const replies = shared.replies
 
     const finish = async (eventID: string, sessionID: string, status: Status, error?: string) => {
       const session = await getSession(sessionID)
@@ -241,6 +249,7 @@ export default Plugin.define({
       const decide = !entry && input !== "user" && status === "succeeded"
       const generate = shouldGenerate && (prompted || generateAll)
       const notification = await compose(sessionID, status, error, decide && generate, generate)
+      replies.delete(sessionID)
       if (!notification) return
       await deliver(url, sessionID, { ...notification, status }, {
         tags: status === "failed" ? "rotating_light" : status === "interrupted" ? "warning" : "white_check_mark",
@@ -370,7 +379,10 @@ export default Plugin.define({
             const { item, sessionID, inboxID } = event.data
             const source = item.type === "synthetic" ? item.payload.metadata?.source : undefined
             // A message (yours, a watcher's, another session's), not a background job's completion notice.
-            if (item.type === "user") await save(`input:${sessionID}`, "user")
+            if (item.type === "user") {
+              shared.replies.delete(sessionID)
+              await save(`input:${sessionID}`, "user")
+            }
             else if (item.type === "synthetic" && source !== "shell" && source !== "subagent" &&
                      (await load<string>(`input:${sessionID}`)) !== "user")
               await save(`input:${sessionID}`, "1")
@@ -399,6 +411,11 @@ export default Plugin.define({
           case "form.created":
             void askForm(event.id, (event.data as { form: FormLike }).form)
             break
+          case "session.text.ended": {
+            const { sessionID, text } = event.data as { sessionID: string; text: string }
+            if (text.trim()) replies.set(sessionID, text)
+            break
+          }
           case "session.execution.succeeded":
             void finish(event.id, event.data.sessionID, "succeeded")
             break
@@ -432,6 +449,23 @@ function describeForm(form: FormLike) {
   const prompt = field ? field.description || field.title || field.key : ""
   const options = field?.options?.map(({ label }) => label).join(", ")
   return [form.title, prompt, options ? `Options: ${options}` : ""].filter(Boolean).join(" ")
+}
+
+/** The reply's first prose paragraph as plain text: skips headings, rules and code fences, strips markdown. */
+export function firstParagraph(text: string) {
+  const blocks = text.replace(/```[\s\S]*?(```|$)/g, "\n\n").split(/\n\s*\n/)
+  for (const block of blocks) {
+    const lines = block.split("\n").filter((line) => !/^\s*(#{1,6}\s|[-*_]{3,}\s*$|\|)/.test(line))
+    const plain = lines
+      .join(" ")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/[*_~`]+/g, "")
+      .replace(/^\s*(?:[-*+]|\d+\.)\s+/, "")
+      .replace(/\s+/g, " ")
+      .trim()
+    if (plain) return plain
+  }
+  return ""
 }
 
 function boundedLimit(value: unknown, fallback: number, max: number) {

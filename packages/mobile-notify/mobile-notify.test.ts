@@ -72,6 +72,14 @@ const settle = (ms = 1_000) => new Promise((resolve) => setTimeout(resolve, ms))
 let n = 0
 const id = () => `event-${++n}`
 
+describe("firstParagraph", () => {
+  test("skips headings and code, strips markdown", async () => {
+    const { firstParagraph } = await import("./src/index")
+    expect(firstParagraph("# Title\n\n```ts\ncode\n```\n\n- **Bold** item\n\nnext")).toBe("Bold item")
+    expect(firstParagraph("")).toBe("")
+  })
+})
+
 describe("mobile-notify", () => {
   test("falls back to ntfy for completions, questions and pending approvals when no phone is paired", async () => {
     const h = harness({ ses_top: { title: "Top" }, ses_child: { title: "Child", parentID: "ses_top" } })
@@ -81,6 +89,8 @@ describe("mobile-notify", () => {
     h.push({ id: id(), type: "permission.asked", data: { id: "perm-auto", sessionID: "ses_top", message: "auto" } })
     h.push({ id: id(), type: "form.created", data: { form: { sessionID: "ses_top", title: "Pick one", fields: [{ key: "a", description: "Which?", options: [{ label: "X" }] }] } } })
     h.push({ id: id(), type: "session.inbox.enqueued", data: { sessionID: "ses_top", inboxID: "i1", item: { type: "user", payload: {} } } })
+    h.push({ id: id(), type: "session.text.ended", data: { sessionID: "ses_top", text: "Thinking out loud." } })
+    h.push({ id: id(), type: "session.text.ended", data: { sessionID: "ses_top", text: "## Done\n\nFixed the **flaky** test in [tests](x).\nAll green.\n\nMore detail here." } })
     h.push({ id: id(), type: "session.execution.succeeded", data: { sessionID: "ses_top" } })
     h.push({ id: id(), type: "session.execution.succeeded", data: { sessionID: "ses_child" } })
     await settle()
@@ -89,7 +99,7 @@ describe("mobile-notify", () => {
     expect(h.requests.every((r) => r.url === "https://ntfy.test/opencode")).toBe(true)
     const titles = h.requests.map((r) => r.headers.get("Title")).sort()
     expect(titles).toEqual(["OpenCode: Needs approval: Top", "OpenCode: Question: Top", "OpenCode: Top"])
-    expect(h.requests.find((r) => r.headers.get("Title") === "OpenCode: Top")?.body).toBe("Finished.")
+    expect(h.requests.find((r) => r.headers.get("Title") === "OpenCode: Top")?.body).toBe("Fixed the flaky test in tests. All green.")
   })
 
   test("sends to the newest paired phone, encrypted, for sessions the phone never prompted", async () => {
