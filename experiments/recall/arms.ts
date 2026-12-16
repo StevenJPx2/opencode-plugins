@@ -276,7 +276,7 @@ function stageTag(settings: Settings, transcript: Transcript, stage: number): st
   return Array.from({ length: 14 }, () => "abcdefghijkmnopqrstuvwxyz"[Math.floor(next() * 25)]).join("")
 }
 
-async function importStage(instance: Instance, transcript: Transcript, end: number, checkpoints: readonly Checkpoint[], settings: Settings, stage: number): Promise<string> {
+export async function importStage(instance: Instance, transcript: Transcript, end: number, checkpoints: readonly Checkpoint[], settings: Settings, stage: number): Promise<string> {
   const location = { directory: instance.work }
   const model = settings.model
   const seed = await instance.api<{ id: string; projectID: string }>("POST", "/api/session", { title: "seed", model, location })
@@ -295,7 +295,7 @@ const PAGE_SIZE = 200
 const MAX_PAGES = 20
 
 /** Every message of the session, oldest first, following cursors for at most MAX_PAGES pages. */
-async function listMessages(instance: Instance, sessionID: string): Promise<ApiMessage[]> {
+export async function listMessages(instance: Instance, sessionID: string): Promise<ApiMessage[]> {
   const messages: ApiMessage[] = []
   let query = `limit=${PAGE_SIZE}&order=asc`
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -309,7 +309,7 @@ async function listMessages(instance: Instance, sessionID: string): Promise<ApiM
 }
 
 /** Blocks until the session is idle; past the turn timeout it interrupts the session and throws. */
-async function waitIdle(instance: Instance, sessionID: string): Promise<void> {
+export async function waitIdle(instance: Instance, sessionID: string): Promise<void> {
   try {
     await instance.api("POST", `/api/experimental/session/${sessionID}/wait`, {}, instance.turnTimeoutMs)
   } catch (error) {
@@ -327,7 +327,7 @@ export function turnFailure(newestFirst: readonly ApiMessage[]): string | null {
   return null
 }
 
-async function failureCheck(instance: Instance, sessionID: string, step: string): Promise<void> {
+export async function failureCheck(instance: Instance, sessionID: string, step: string): Promise<void> {
   const newest = await instance.api<ApiMessage[]>("GET", `/api/session/${sessionID}/message?limit=10&order=desc`)
   const failure = turnFailure(newest)
   if (failure) throw new Error(`${step} failed: ${failure}`)
