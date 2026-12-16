@@ -41,6 +41,8 @@ export interface InstanceOptions {
   readonly outputLimit: number
   /** Ceiling for one blocking API call, such as waiting for a reply. */
   readonly turnTimeoutMs: number
+  /** Compaction settings laid over the defaults, such as `{ background: true, buffer: "65%" }`. */
+  readonly compaction?: Readonly<Record<string, unknown>>
 }
 
 export class Instance {
@@ -185,7 +187,7 @@ export function instanceConfig(options: Omit<InstanceOptions, "scratch" | "turnT
     model: `${options.model.providerID}/${options.model.id}`,
     plugins: options.plugins,
     providers: { [options.model.providerID]: { models: { [options.model.id]: { limit } } } },
-    compaction: { auto: true, background: false, keep: { tokens: options.keepTokens } },
+    compaction: { auto: true, background: false, keep: { tokens: options.keepTokens }, ...options.compaction },
     permissions: DENIED_ACTIONS.map(action => ({ action, resource: "*", effect: "deny" })),
   }
 }

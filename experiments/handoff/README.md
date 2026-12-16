@@ -31,6 +31,50 @@ Four runs say nothing about statistical significance. The test also favours summ
 a probe that asks for them directly. Posthorse's gains came from long unattended tasks over many boundaries, where
 summaries dropped rules and weakened the end condition.
 
+## Live runs: many handoffs in one session
+
+`live.ts` imports nothing. It grows one real session prompt by prompt (each user message of the transcript, with "reply
+with only: ok") until OpenCode compacts on its own, many times. It uses the compaction settings of the author's config:
+background compaction on, `buffer: "65%"` (compact at about 35% of the window), and the default `keep.tokens` of 15,000.
+The window is 64k. Then it asks the same 24 questions.
+
+**Long session**: 105 prompts, ≈303k tokens ([results](results-live/results.md)):
+
+| Side | Compactions | Correct | Session cost | Wall min |
+| --- | --- | --- | --- | --- |
+| native | 30 | 24/24 | $6.82 | 24.3 |
+| handoff | 18 | 24/24 | $2.64 | 4.6 |
+
+**Short sessions**: 35 or 36 prompts, ≈105k tokens, five to nine compactions ([runs](results-live/short)):
+
+| Run | Native | Handoff |
+| --- | --- | --- |
+| 1 | 24/24, $0.82 | 23/24, $1.22 |
+| 2 | – | 21/24, $1.08 |
+| 3 | 24/24, $0.80 | 24/24, $1.19 |
+| 4 | 24/24, $0.79 | 24/24, $1.08 |
+| 5 (transcript 2) | 24/24, $2.00 | 24/24, $0.94 |
+
+- Both sides answer about equally well. Native got all 120 right; handoff got 140 of 144. Handoff's four misses
+  came in runs 1 and 2: three of the newest facts, one of them a stale correction. Runs 3 to 5 and the long run had none.
+  A dump of the model's context in run 3 showed the newest facts there word for word. Runs 1 and 2 recorded no
+  context, so it is unknown whether those facts were missing or misread.
+- Handoff gets cheaper as the session grows. Native writes a summary at every boundary (188k output tokens over the
+  long run) and fills the window again sooner, so it compacted 30 times to handoff's 18. Handoff pays per question
+  instead, and those questions mostly read the archive from the cache.
+- On short sessions native usually costs less, except in run 5, where native's agent spent tokens searching the empty
+  work folder.
+- Every handoff wrote its note, and every one kept the recent messages, background compaction included. The agent
+  found facts many windows back by asking each window in turn.
+
+The long run used the note after two changes: long requests keep their start and end, and the first request is capped at
+2,000 characters. The short runs used the earlier note.
+
+```sh
+bun experiments/handoff/live.ts --target-tokens 100000 --window 64000          # short: both sides, about $2
+bun experiments/handoff/live.ts --target-tokens 300000 --window 64000          # long: about $10, 25 min
+```
+
 ## Run it
 
 ```sh
