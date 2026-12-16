@@ -1,0 +1,96 @@
+import type { SessionHooks } from "@opencode/plugin/promise/session"
+import type { ToolContext } from "@opencode/plugin/promise/tool"
+import type { MessageLike } from "../src/archive.ts"
+import type { Host } from "../src/handoff.ts"
+
+type Execute = (input: unknown, context: ToolContext) => Promise<{ content?: unknown }>
+type Hook = (event: unknown) => Promise<void> | void
+type Deleted = { type: "session.deleted"; data: { sessionID: string } }
+
+export const SESSION = "ses_test"
+
+/** An in-memory stand-in for the parts of the plugin context the plugin uses. */
+export function fakeHost() {
+  const storage = new Map<string, unknown>()
+  const tools = new Map<string, Execute>()
+  const hooks = new Map<string, Hook>()
+  const generated: { sessionID: string; prompt: string; messages: unknown[]; tools: string[] }[] = []
+  const pending: Deleted[] = []
+  let wake = () => {}
+
+  async function* subscribe({ signal }: { signal: AbortSignal }): AsyncGenerator<Deleted> {
+    while (!signal.aborted) {
+      const next = pending.shift()
+
+      if (next !== undefined) {
+        yield next
+        continue
+      }
+
+      await new Promise<void>((resolve) => {
+        wake = resolve
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      })
+    }
+  }
+
+  const live: MessageLike[] = [{ role: "user", content: [{ type: "text", text: "the current window" }] }]
+
+  const host = {
+    event: { subscribe },
+    storage: {
+      get: async (key: string) => storage.get(key),
+      set: async (key: string, value: unknown) => void storage.set(key, structuredClone(value)),
+      remove: async (key: string) => void storage.delete(key),
+    },
+    session: {
+      // Like OpenCode: the generate hook sees the current context plus the prompt, and may replace them.
+      generate: async ({ sessionID, prompt }: { sessionID: string; prompt: string }) => {
+        const event = {
+          sessionID,
+          system: [],
+          messages: [...live, { role: "user", content: [{ type: "text", text: prompt }] }],
+          tools: { read: { description: "", input: {} }, bash: { description: "", input: {} } },
+        }
+
+        await hooks.get("generate")?.(event)
+        generated.push({ sessionID, prompt, messages: event.messages, tools: Object.keys(event.tools) })
+
+        return { text: `answer #${generated.length}`, tokens: {}, cost: 0 }
+      },
+      hook: async (name: string, callback: Hook) => {
+        hooks.set(name, callback)
+        return { dispose: async () => {} }
+      },
+    },
+    tool: {
+      transform: async (callback: (editor: { add: (tool: { name: string; execute: Execute }) => void }) => void) => {
+        callback({ add: (tool) => void tools.set(tool.name, tool.execute) })
+        return { dispose: async () => {} }
+      },
+    },
+  }
+
+  const call = async (name: string, input: unknown): Promise<unknown> => {
+    const execute = tools.get(name)
+
+    if (execute === undefined) throw new Error(`no tool ${name}`)
+
+    return (await execute(input, { sessionID: SESSION } as ToolContext)).content
+  }
+
+  const compact = async (messages: MessageLike[], result?: { summary: string }) => {
+    const event = { sessionID: SESSION, system: [], messages, tools: {}, result } as unknown as SessionHooks["compaction"]
+
+    await hooks.get("compaction")?.(event)
+
+    return event
+  }
+
+  const deleted = (sessionID: string): void => {
+    pending.push({ type: "session.deleted", data: { sessionID } })
+    wake()
+  }
+
+  return { host: host as unknown as Host, storage, tools, hooks, generated, call, compact, deleted }
+}
