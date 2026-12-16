@@ -81,7 +81,11 @@ and a 128k window. It confirmed:
   cache breakpoint after the archive. Without it, every question wrote the whole window to the cache again: two
   questions cost about $1.07.
 
-Not tested: models whose provider does native compaction, and more than one handoff in a session.
+- [Live runs](../../experiments/handoff#live-runs-many-handoffs-in-one-session) of up to 18 handoffs in one session, with
+  background compaction and a 65% buffer: every handoff wrote its note and kept the recent messages. Recall matched
+  native compaction, and the long session cost $2.64 against native's $6.82.
+
+Not tested: models whose provider does native compaction.
 
 ## Limits
 

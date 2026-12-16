@@ -120,12 +120,13 @@ test("a summary supplied by an earlier hook is kept, with the note after it", as
   expect(event.result?.summary.startsWith(`Earlier summary.\n\n${NOTE_HEADING} (window 1 archived)`)).toBe(true)
 })
 
-test("only the newest requests are listed, each clipped", () => {
+test("only the newest requests are listed, and a long one keeps its start and its end", () => {
   const many = Array.from({ length: MAX_REQUESTS + 3 }, (_, index) => `request ${index + 1}`)
-  const note = handoffNote({ next: 2, windows: [] }, { n: 1, at: 0, messages: 0 }, [...many.slice(0, -1), "x".repeat(900)])
+  const long = `Fix the parser.${"x".repeat(1_000)}Never use axios.`
+  const note = handoffNote({ next: 2, windows: [] }, { n: 1, at: 0, messages: 0 }, [...many.slice(0, -1), long])
 
   expect(note).toContain(`The user's last ${MAX_REQUESTS} requests in window 1 (3 earlier ones not shown), oldest first:\n\n1. request 4`)
-  expect(note).toContain(`${MAX_REQUESTS}. ${"x".repeat(800)}… [clipped]`)
+  expect(note).toContain(`${MAX_REQUESTS}. Fix the parser.${"x".repeat(385)}\n   … [231 characters left out] …\n   ${"x".repeat(384)}Never use axios.`)
   expect(note).not.toContain("first request")
 })
 

@@ -1,5 +1,5 @@
 export const NOTE_HEADING = "## Context handoff"
-export const MAX_TASK_CHARS = 4_000
+export const MAX_TASK_CHARS = 2_000
 export const MAX_REQUEST_CHARS = 800
 export const MAX_REQUESTS = 12
 export const MAX_QUESTION_CHARS = 4_000
@@ -21,7 +21,14 @@ export const EMPTY_INDEX: Index = { next: 1, windows: [] }
 export const indexKey = (sessionID: string): string => `index/${sessionID}`
 export const windowKey = (sessionID: string, n: number): string => `window/${sessionID}/${n}`
 
-const clip = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max)}… [clipped]`)
+/** Long text keeps its start and its end, where a request usually puts what it asks and the rule it adds. */
+const clipMiddle = (text: string, max: number): string => {
+  if (text.length <= max) return text
+
+  const half = Math.floor(max / 2)
+
+  return `${text.slice(0, half)}\n… [${text.length - 2 * half} characters left out] …\n${text.slice(-half)}`
+}
 
 const userText = (message: MessageLike): string =>
   message.content
@@ -100,14 +107,14 @@ export function handoffNote(index: Index, window: Window, recent: readonly strin
     const skipped = recent.length - shown.length
     const heading = skipped > 0 ? `The user's last ${shown.length} requests in window ${window.n} (${skipped} earlier ones not shown), oldest first:` : `The user's requests in window ${window.n}, oldest first:`
 
-    lines.push("", heading, "", ...shown.map((text, position) => `${position + 1}. ${clip(text, MAX_REQUEST_CHARS).replaceAll("\n", "\n   ")}`))
+    lines.push("", heading, "", ...shown.map((text, position) => `${position + 1}. ${clipMiddle(text, MAX_REQUEST_CHARS).replaceAll("\n", "\n   ")}`))
   }
 
   return lines.join("\n")
 }
 
 const quote = (text: string): string =>
-  clip(text, MAX_TASK_CHARS)
+  clipMiddle(text, MAX_TASK_CHARS)
     .split("\n")
     .map((line) => `> ${line}`)
     .join("\n")
