@@ -33,7 +33,8 @@ const DENIED_ACTIONS = ["shell", "edit", "webfetch", "websearch", "subagent", "q
 export interface InstanceOptions {
   readonly scratch: string
   readonly model: ModelRef
-  readonly plugins: readonly string[]
+  /** Package names or paths, or `{ package, options }` for a plugin that takes options. */
+  readonly plugins: readonly (string | { readonly package: string; readonly options?: Readonly<Record<string, unknown>> })[]
   readonly keepTokens: number
   /** Context window for this run, written to the model's `limit.context` and `limit.input`. */
   readonly contextLimit: number
@@ -151,19 +152,20 @@ interface StoredCredential { integrationID: string; active: boolean; value: { ty
  * revoke) the user's own token; it fails instead once the access token
  * expires. The secret stays in memory and is never printed.
  */
-export function exportCredential(providerID: string, now = Date.now()): { credential: string; expires?: number } {
+export function exportCredential(providerID: string, now = Date.now(), minLifetimeMs = MIN_TOKEN_LIFETIME_MS): { credential: string; expires?: number } {
   const result = spawnSync("opencode", ["auth", "export", providerID], { timeout: CLI_TIMEOUT_MS, maxBuffer: 1 << 20, encoding: "utf8" })
   if (result.error || result.status !== 0) throw new Error(`could not export the ${providerID} credential (exit ${result.status})`)
-  const entry = accessOnly(JSON.parse(result.stdout) as StoredCredential[], providerID, now)
+  const entry = accessOnly(JSON.parse(result.stdout) as StoredCredential[], providerID, now, minLifetimeMs)
   return { credential: JSON.stringify([entry]), expires: entry.value.expires }
 }
 
-export function accessOnly(entries: readonly StoredCredential[], providerID: string, now: number): StoredCredential {
+/** A run of a few minutes can pass a shorter `minLifetimeMs` than the two hours a full study needs. */
+export function accessOnly(entries: readonly StoredCredential[], providerID: string, now: number, minLifetimeMs = MIN_TOKEN_LIFETIME_MS): StoredCredential {
   const entry = entries.find(candidate => candidate.integrationID === providerID && candidate.active)
   if (!entry) throw new Error(`no active credential for ${providerID}`)
   if (entry.value.type === "key") return entry
   if (entry.value.type !== "oauth") throw new Error(`unsupported ${providerID} credential type ${entry.value.type}`)
-  if ((entry.value.expires ?? 0) < now + MIN_TOKEN_LIFETIME_MS) throw new Error(`the ${providerID} access token expires within two hours; refresh it in OpenCode first`)
+  if ((entry.value.expires ?? 0) < now + minLifetimeMs) throw new Error(`the ${providerID} access token expires within ${Math.round(minLifetimeMs / 60_000)} minutes; refresh it in OpenCode first`)
   return { ...entry, value: { ...entry.value, refresh: "" } }
 }
 

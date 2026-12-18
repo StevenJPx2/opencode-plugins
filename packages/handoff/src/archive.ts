@@ -88,12 +88,12 @@ function mediaType(part: PartLike): string {
 }
 
 /** The note that stands where a summary would: pointers and the user's own words, no account of progress. */
-export function handoffNote(index: Index, window: Window, recent: readonly string[]): string {
+export function handoffNote(index: Index, window: Window, recent: readonly string[], idle = false): string {
   const earlier = window.n > 1 ? ` Windows 1 to ${window.n - 1} hold the windows before it.` : ""
   const lines = [
     `${NOTE_HEADING} (window ${window.n} archived)`,
     "",
-    "The conversation goes on in a fresh context window. Nothing above this note was summarised. The user still sees the whole conversation; you see only this note and the recent messages after it.",
+    `${idle ? "The session sat idle past its prompt cache lifetime, so it was handed off instead of being read again in full. " : ""}The conversation goes on in a fresh context window. Nothing above this note was summarised. The user still sees the whole conversation; you see only this note and the recent messages after it.`,
     "",
     `- To recover anything not shown here (a decision and its reason, a value, an error, a file you read, something you ruled out), call \`ask_previous\` with a specific question. Window ${window.n} holds the window that just ended.${earlier}`,
     "- An archived answer records the past, not the present. Check files, git and test output before acting on it.",

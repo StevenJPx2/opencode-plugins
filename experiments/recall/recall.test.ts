@@ -261,7 +261,8 @@ describe("credentials", () => {
   test("keys pass through; near-expiry or missing credentials fail", () => {
     const key = { integrationID: "anthropic", active: true, value: { type: "key" } }
     expect(accessOnly([key], "anthropic", now)).toBe(key)
-    expect(() => accessOnly([{ ...key, value: { type: "oauth", expires: now + 60_000 } }], "anthropic", now)).toThrow("expires within two hours")
+    expect(() => accessOnly([{ ...key, value: { type: "oauth", expires: now + 60_000 } }], "anthropic", now)).toThrow("expires within 120 minutes")
+  expect(accessOnly([{ ...key, value: { type: "oauth", expires: now + 20 * 60_000 } }], "anthropic", now, 15 * 60_000).value.refresh).toBe("")
     expect(() => accessOnly([{ ...key, active: false }], "anthropic", now)).toThrow("no active credential for anthropic")
   })
 })

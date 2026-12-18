@@ -5,9 +5,10 @@ import type { Host } from "../src/handoff.ts"
 
 type Execute = (input: unknown, context: ToolContext) => Promise<{ content?: unknown }>
 type Hook = (event: unknown) => Promise<void> | void
-type Deleted = { type: "session.deleted"; data: { sessionID: string } }
+type Event = { type: string; data: { sessionID: string } }
 
 export const SESSION = "ses_test"
+const DIRECTORY = "/work/project"
 
 /** An in-memory stand-in for the parts of the plugin context the plugin uses. */
 export function fakeHost() {
@@ -15,10 +16,12 @@ export function fakeHost() {
   const tools = new Map<string, Execute>()
   const hooks = new Map<string, Hook>()
   const generated: { sessionID: string; prompt: string; messages: unknown[]; tools: string[] }[] = []
-  const pending: Deleted[] = []
+  const pending: Event[] = []
+  const compacted: string[] = []
+  const sessions = new Map<string, { parentID?: string; directory: string }>([[SESSION, { directory: DIRECTORY }]])
   let wake = () => {}
 
-  async function* subscribe({ signal }: { signal: AbortSignal }): AsyncGenerator<Deleted> {
+  async function* subscribe({ signal }: { signal: AbortSignal }): AsyncGenerator<Event> {
     while (!signal.aborted) {
       const next = pending.shift()
 
@@ -37,6 +40,7 @@ export function fakeHost() {
   const live: MessageLike[] = [{ role: "user", content: [{ type: "text", text: "the current window" }] }]
 
   const host = {
+    location: { directory: DIRECTORY },
     event: { subscribe },
     storage: {
       get: async (key: string) => storage.get(key),
@@ -44,6 +48,21 @@ export function fakeHost() {
       remove: async (key: string) => void storage.delete(key),
     },
     session: {
+      get: async ({ sessionID }: { sessionID: string }) => {
+        const session = sessions.get(sessionID)
+
+        if (session === undefined) throw new Error(`no session ${sessionID}`)
+
+        return { parentID: session.parentID, location: { directory: session.directory } }
+      },
+      context: async () => live,
+      // Like OpenCode: compacting runs the compaction hook over the current context.
+      compact: async ({ sessionID }: { sessionID: string }) => {
+        const event = { sessionID, system: [], messages: [...live], tools: {}, result: undefined as { summary: string } | undefined }
+
+        await hooks.get("compaction")?.(event)
+        compacted.push(event.result?.summary ?? "")
+      },
       // Like OpenCode: the generate hook sees the current context plus the prompt, and may replace them.
       generate: async ({ sessionID, prompt }: { sessionID: string; prompt: string }) => {
         const event = {
@@ -87,10 +106,12 @@ export function fakeHost() {
     return event
   }
 
-  const deleted = (sessionID: string): void => {
-    pending.push({ type: "session.deleted", data: { sessionID } })
+  const emit = (type: string, sessionID: string): void => {
+    pending.push({ type, data: { sessionID } })
     wake()
   }
 
-  return { host: host as unknown as Host, storage, tools, hooks, generated, call, compact, deleted }
+  const deleted = (sessionID: string): void => emit("session.deleted", sessionID)
+
+  return { host: host as unknown as Host, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted }
 }

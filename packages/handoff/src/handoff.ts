@@ -18,9 +18,10 @@ import {
   windowKey,
   withCacheBreakpoint,
 } from "./archive.ts"
+import { IdleWatch, type IdleOptions } from "./idle.ts"
 
 /** The parts of the plugin context this plugin uses. */
-export type Host = Pick<Plugin.Context, "storage" | "session" | "tool" | "event">
+export type Host = Pick<Plugin.Context, "storage" | "session" | "tool" | "event" | "location">
 
 type Json = Parameters<Host["storage"]["set"]>[1]
 
@@ -32,6 +33,8 @@ export class Handoff {
   // One interview per session at a time, so the generate hook knows which window the pending call is for.
   readonly #queues = new Map<string, Promise<unknown>>()
   readonly #interviews = new Map<string, Interview>()
+  // Sessions whose next compaction is an idle handoff, so the note can say why it happened.
+  readonly #idle = new Set<string>()
 
   constructor(host: Host, now: () => number) {
     this.#host = host
@@ -42,6 +45,7 @@ export class Handoff {
   async onCompaction(event: SessionHooks["compaction"]): Promise<void> {
     const sessionID = String(event.sessionID)
     const messages = event.messages as unknown as MessageLike[]
+    const idle = this.#idle.delete(sessionID)
 
     const note = await this.#serial(sessionID, async () => {
       const index = await this.#load(sessionID)
@@ -56,7 +60,7 @@ export class Handoff {
       await this.#host.storage.set(windowKey(sessionID, window.n), toJson(archivable(messages)) as Json)
       await this.#host.storage.set(indexKey(sessionID), next)
 
-      return handoffNote(next, window, requests(messages))
+      return handoffNote(next, window, requests(messages), idle)
     })
 
     // A summary an earlier hook supplied is kept, with the note after it.
@@ -106,6 +110,18 @@ export class Handoff {
     })
   }
 
+  /** Hand the session off now because it sat idle past its prompt cache lifetime. */
+  async idleHandoff(sessionID: string): Promise<void> {
+    this.#idle.add(sessionID)
+
+    try {
+      await this.#host.session.compact({ sessionID })
+    } catch (error) {
+      this.#idle.delete(sessionID)
+      throw error
+    }
+  }
+
   async forget(sessionID: string): Promise<void> {
     const index = await this.#load(sessionID).catch(() => undefined)
 
@@ -132,15 +148,48 @@ export class Handoff {
   }
 }
 
-function followDeletions(host: Host, handoff: Handoff): () => void {
+const CHARS_PER_TOKEN = 4
+
+/** Every plugin instance sees every session's events; act only on this location's top-level sessions. */
+async function eligible(host: Host, sessionID: string, minTokens: number): Promise<boolean> {
+  try {
+    const session = await host.session.get({ sessionID })
+
+    if (session.parentID !== undefined && session.parentID !== null) return false
+    if (String(session.location.directory) !== String(host.location.directory)) return false
+
+    const context = await host.session.context({ sessionID })
+
+    return JSON.stringify(context).length / CHARS_PER_TOKEN >= minTokens
+  } catch {
+    return false
+  }
+}
+
+function followEvents(host: Host, handoff: Handoff, idle: IdleWatch | undefined): () => void {
   const controller = new AbortController()
+  const types = ["session.deleted", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
 
   void (async () => {
     try {
-      for await (const event of host.event.subscribe({ types: ["session.deleted"], signal: controller.signal })) {
-        await handoff.forget(event.data.sessionID).catch((error: unknown) => {
-          console.error("[handoff] removing a deleted session's archive failed", error)
-        })
+      for await (const event of host.event.subscribe({ types: [...types], signal: controller.signal })) {
+        const sessionID = String(event.data.sessionID)
+
+        switch (event.type) {
+          case "session.deleted":
+            idle?.forget(sessionID)
+            await handoff.forget(sessionID).catch((error: unknown) => {
+              console.error("[handoff] removing a deleted session's archive failed", error)
+            })
+
+            break
+          case "session.execution.started":
+            idle?.busy(sessionID)
+
+            break
+          default:
+            idle?.idle(sessionID)
+        }
       }
     } catch (error) {
       if (!controller.signal.aborted) console.error("[handoff] event stream ended", error)
@@ -150,8 +199,33 @@ function followDeletions(host: Host, handoff: Handoff): () => void {
   return () => controller.abort()
 }
 
-export async function register(host: Host, now: () => number): Promise<{ handoff: Handoff; stop: () => void }> {
+const timer = (run: () => void, ms: number): (() => void) => {
+  const handle = setTimeout(run, ms)
+
+  return () => clearTimeout(handle)
+}
+
+export async function register(
+  host: Host,
+  now: () => number,
+  options: IdleOptions = { afterMs: undefined, minTokens: 0 },
+  later: (run: () => void, ms: number) => () => void = timer,
+): Promise<{ handoff: Handoff; stop: () => void }> {
   const handoff = new Handoff(host, now)
+  const idle =
+    options.afterMs === undefined
+      ? undefined
+      : new IdleWatch(
+          {
+            eligible: (sessionID) => eligible(host, sessionID, options.minTokens),
+            handOff: (sessionID) =>
+              handoff.idleHandoff(sessionID).catch((error: unknown) => {
+                console.error("[handoff] idle handoff failed", error)
+              }),
+            later,
+          },
+          options.afterMs,
+        )
 
   await host.tool.transform((editor) => {
     editor.add({
@@ -174,5 +248,7 @@ export async function register(host: Host, now: () => number): Promise<{ handoff
   await host.session.hook("compaction", (event) => handoff.onCompaction(event))
   await host.session.hook("generate", (event) => handoff.onGenerate(event))
 
-  return { handoff, stop: followDeletions(host, handoff) }
+  if (idle !== undefined) await host.session.hook("prompt", (event) => idle.prompted(String(event.sessionID)))
+
+  return { handoff, stop: followEvents(host, handoff, idle) }
 }

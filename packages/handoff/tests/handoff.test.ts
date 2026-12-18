@@ -207,3 +207,60 @@ test("deleting a session removes its archive", async () => {
 
   expect([...fake.storage.keys()]).toEqual(["index/ses_other"])
 })
+
+/** The plugin with idle handoff on, on timers the test fires by hand. */
+async function idleSetup(minTokens = 0) {
+  const fake = fakeHost()
+  const timers: Array<() => void> = []
+  const { stop } = await register(fake.host, () => 1_000, { afterMs: 60_000, minTokens }, (run) => {
+    timers.push(run)
+    return () => {}
+  })
+
+  running.push(stop)
+
+  const goIdle = async (sessionID = SESSION) => {
+    await fake.hooks.get("prompt")?.({ sessionID })
+    fake.emit("session.execution.started", sessionID)
+    fake.emit("session.execution.succeeded", sessionID)
+    await settle(() => timers.length > 0)
+    timers.splice(0).forEach((run) => run())
+    await Bun.sleep(5)
+  }
+
+  return { fake, goIdle }
+}
+
+test("a prompted session idle past the cache lifetime is handed off, and the note says why", async () => {
+  const { fake, goIdle } = await idleSetup()
+
+  expect([...fake.hooks.keys()]).toEqual(["compaction", "generate", "prompt"])
+
+  await goIdle()
+
+  expect(fake.compacted).toHaveLength(1)
+  expect(fake.compacted[0]).toContain("The session sat idle past its prompt cache lifetime, so it was handed off instead of being read again in full. The conversation goes on")
+  expect(fake.storage.get(windowKey(SESSION, 1))).toEqual(fake.live)
+
+  // A compaction that is not an idle handoff does not say so.
+  const event = await fake.compact(WINDOW_ONE)
+
+  expect(event.result?.summary).not.toContain("sat idle")
+})
+
+test("child sessions, other locations and small contexts are not handed off when idle", async () => {
+  const { fake, goIdle } = await idleSetup()
+
+  fake.sessions.set("ses_child", { parentID: SESSION, directory: "/work/project" })
+  fake.sessions.set("ses_other", { directory: "/somewhere/else" })
+  await goIdle("ses_child")
+  await goIdle("ses_other")
+
+  expect(fake.compacted).toEqual([])
+
+  const small = await idleSetup(1_000_000)
+
+  await small.goIdle()
+
+  expect(small.fake.compacted).toEqual([])
+})

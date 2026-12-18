@@ -20,7 +20,8 @@ flowchart LR
 | File | Responsibility |
 | --- | --- |
 | `src/archive.ts` | Pure parts: the stored index and transcripts, the handoff note, the interview prompt, input checks. |
-| `src/handoff.ts` | `Handoff`: the compaction and generate hooks, `ask_previous`, and cleanup when a session is deleted. |
+| `src/handoff.ts` | `Handoff`: the compaction and generate hooks, `ask_previous`, idle handoff and cleanup when a session is deleted. |
+| `src/idle.ts` | `IdleWatch`, the idle clock per session, and the plugin's options. |
 | `src/index.ts` | `Plugin.define` wiring. |
 
 ## At a handoff
@@ -53,6 +54,34 @@ The user's requests in window 2, oldest first:
 
 1. Now add PDF export.
 ```
+
+## Idle handoff
+
+When you come back to a session after its prompt cache has expired, the next request reads the whole context again at
+the uncached price. A handoff makes no model call, so the plugin hands an idle session off while nobody is waiting.
+The next request then reads only the note and the recent messages. The note opens by saying the session sat idle.
+
+- The clock starts when a session finishes work and stops when it starts again.
+- Only a session you prompted since its last idle handoff qualifies, so a quiet session is handed off once.
+- Child sessions (subagents), sessions in other directories, and contexts under `minTokens` are left alone.
+- Timers live in memory; a restart forgets them until the session next goes idle.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `idleAfter` | `"61m"` | Idle time before a handoff: a duration (`"6m"`, `"1h"`), minutes as a number, or `"off"`. Set it just past your provider's cache lifetime: `settings.cache.ttl` if you set one, otherwise the provider's default, such as Anthropic's five minutes. |
+| `minTokens` | `20000` | Contexts smaller than this, estimated at 4 characters per token, are cheap to read again and are not handed off. |
+
+```jsonc
+{
+  "plugins": [
+    { "package": "github:StevenJPx2/opencode-plugins#main::path:packages/handoff", "options": { "idleAfter": "6m" } },
+  ],
+}
+```
+
+A [live check](../../experiments/handoff/idle.ts) ran with `idleAfter: "20s"`. After 35 seconds idle the session had
+one completed handoff, written with no model call and with no turn started. The next prompt read 10,792 tokens
+instead of 31,132 and still answered a question about the first message.
 
 ## Tools
 

@@ -75,6 +75,16 @@ bun experiments/handoff/live.ts --target-tokens 100000 --window 64000          #
 bun experiments/handoff/live.ts --target-tokens 300000 --window 64000          # long: about $10, 25 min
 ```
 
+## Idle handoff check
+
+`idle.ts` checks [idle handoff](../../packages/handoff#idle-handoff) live in about three minutes, for about $0.20. It
+prints PASS or FAIL for each step: no compaction before the idle period, one model-free handoff after it, no turn
+started by itself, and the first message's fact still answered afterwards.
+
+```sh
+bun experiments/handoff/idle.ts
+```
+
 ## Run it
 
 ```sh
