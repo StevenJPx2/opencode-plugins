@@ -6,8 +6,12 @@
  * It notifies when a run ends, when a question form opens and when a permission is pending (after a short
  * settle, so auto-approved ones stay quiet). Sessions the phone never prompted go to the newest phone that paired
  * and skip the model-written summary (set `generate: "all"` to keep it); their body is the first paragraph of
- * the final reply, truncated. With no live pairing, or when the relay
- * refuses, it falls back to ntfy (see ntfy.ts), replacing the ntfy-notify plugin.
+ * the final reply, truncated. Completions stay quiet when only other agents or bridged events ("[slack] …")
+ * started the run, in busy sessions (`busyRuns` typed messages in `busyWindowMs`), and within `cooldownMs`
+ * (5 min) of the session's last one. Sessions whose agent isn't in `agents` (default build, plan and manager, so
+ * not supervisors or workers) send neither completions nor failures, unless the phone prompted the run or the
+ * session has Always Notify on. Questions and approvals always notify, since the session is blocked on them. With
+ * no live pairing, or when the relay refuses, it falls back to ntfy (see ntfy.ts), replacing the ntfy-notify plugin.
  *
  * Per-prompt completion callbacks.
  *
@@ -43,7 +47,7 @@ import { publishNtfy, type NtfyMessage } from "./ntfy.js"
 export type { Payload } from "./encryption.js"
 
 type Pending = { url: string; inboxID: string }
-type SessionLike = { parentID?: string; metadata?: Record<string, unknown> } | undefined
+type SessionLike = { parentID?: string; agent?: string; metadata?: Record<string, unknown> } | undefined
 /** A session's latest phone callback. Older versions stored the URL as a plain string. */
 type Phone = { url: string; savedAt: number }
 
@@ -57,14 +61,33 @@ const warn = (message: string) => console.warn(`[opencode-notify-callback] ${mes
  * listening beside the new one, and each copy sees every event: without one claim per event, each sent its
  * own notification for the same run.
  */
-type Shared = { claims: Map<string, number>; messaged: Set<string>; memory: Map<string, unknown>; replies: Map<string, string> }
+type Shared = {
+  claims: Map<string, number>
+  messaged: Set<string>
+  memory: Map<string, unknown>
+  replies: Map<string, string>
+  /** When each session last sent a completion, for the cooldown. */
+  completed: Map<string, number>
+  /** When each session's recent typed messages arrived, to spot busy sessions. */
+  runs: Map<string, number[]>
+}
 const shared: Shared = ((globalThis as { __opencodeNotifyCallback?: Shared }).__opencodeNotifyCallback ??= {
   claims: new Map(),
   messaged: new Set(),
   memory: new Map(),
   replies: new Map(),
+  completed: new Map(),
+  runs: new Map(),
 })
 shared.replies ??= new Map()
+shared.completed ??= new Map()
+shared.runs ??= new Map()
+
+/** Agent-to-agent messages (opencode-agents) and bridged events such as "[slack press] …" or "[github] …". */
+export function isAutomated(payload: { text?: string; metadata?: Record<string, unknown> } | undefined) {
+  if (payload?.metadata?.["opencode-agents"] !== undefined) return true
+  return /^\s*\[[\w .:-]{1,40}\]/.test(payload?.text ?? "")
+}
 /** True for the first caller per key; synchronous, so no other copy can interleave. */
 const claim = (key: string) => {
   const now = Date.now()
@@ -91,6 +114,11 @@ export default Plugin.define({
     const shouldGenerate = options.generate !== false
     const generateAll = options.generate === "all"
     const timeoutMs = typeof options.timeoutMs === "number" ? options.timeoutMs : 30_000
+    const cooldownMs = typeof options.cooldownMs === "number" ? options.cooldownMs : 5 * 60_000
+    const agents = new Set<unknown>(Array.isArray(options.agents) ? options.agents : ["build", "plan", "manager"])
+    // A session with this many typed messages inside busyWindowMs only notifies for questions, approvals and failures.
+    const busyRuns = typeof options.busyRuns === "number" ? options.busyRuns : 4
+    const busyWindowMs = typeof options.busyWindowMs === "number" ? options.busyWindowMs : 30 * 60_000
     const limits: Limits = {
       title: boundedLimit(options.titleLimit, defaultLimits.title, 80),
       body: boundedLimit(options.bodyLimit, defaultLimits.body, 300),
@@ -244,13 +272,24 @@ export default Plugin.define({
       // Subagents never notify; neither do runs nothing but a background job woke.
       if (!entry && !always && (session?.parentID || !input)) return
       const prompted = Boolean(entry || always)
+      // A session with no agent recorded runs the default one, build.
+      if (!prompted && !agents.has(session?.agent ?? "build")) return
       const url = entry?.url ?? always ?? (await latest())
       // A run the user didn't type notifies only when it tells them something; failures always do.
       const decide = !entry && input !== "user" && status === "succeeded"
+      if (status === "succeeded" && !entry) {
+        // Runs only other agents or bridged events started.
+        if (input !== "user") return
+        const now = Date.now()
+        const recent = (shared.runs.get(sessionID) ?? []).filter((at) => now - at < busyWindowMs)
+        if (recent.length >= busyRuns) return
+        if (now - (shared.completed.get(sessionID) ?? 0) < cooldownMs) return
+      }
       const generate = shouldGenerate && (prompted || generateAll)
       const notification = await compose(sessionID, status, error, decide && generate, generate)
       replies.delete(sessionID)
       if (!notification) return
+      if (status === "succeeded") shared.completed.set(sessionID, Date.now())
       await deliver(url, sessionID, { ...notification, status }, {
         tags: status === "failed" ? "rotating_light" : status === "interrupted" ? "warning" : "white_check_mark",
         priority: "default",
@@ -381,7 +420,11 @@ export default Plugin.define({
             // A message (yours, a watcher's, another session's), not a background job's completion notice.
             if (item.type === "user") {
               shared.replies.delete(sessionID)
-              await save(`input:${sessionID}`, "user")
+              if (!isAutomated(item.payload)) {
+                const now = Date.now()
+                shared.runs.set(sessionID, [...(shared.runs.get(sessionID) ?? []).filter((at) => now - at < busyWindowMs), now])
+                await save(`input:${sessionID}`, "user")
+              } else if ((await load<string>(`input:${sessionID}`)) !== "user") await save(`input:${sessionID}`, "1")
             }
             else if (item.type === "synthetic" && source !== "shell" && source !== "subagent" &&
                      (await load<string>(`input:${sessionID}`)) !== "user")
