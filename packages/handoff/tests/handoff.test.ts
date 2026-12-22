@@ -118,6 +118,12 @@ test("a summary supplied by an earlier hook is kept, with the note after it", as
   const event = await fake.compact(WINDOW_ONE, { summary: "Earlier summary." })
 
   expect(event.result?.summary.startsWith(`Earlier summary.\n\n${NOTE_HEADING} (window 1 archived)`)).toBe(true)
+  expect(event.result?.summary).toContain("The summary above was written by another plugin; the window it covers is also archived word for word.")
+  expect(event.result?.summary).not.toContain("Nothing above this note was summarised.")
+
+  const plain = await fake.compact(WINDOW_ONE)
+
+  expect(plain.result?.summary).toContain("Nothing above this note was summarised.")
 })
 
 test("only the newest requests are listed, and a long one keeps its start and its end", () => {

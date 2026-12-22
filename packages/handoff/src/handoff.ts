@@ -60,7 +60,7 @@ export class Handoff {
       await this.#host.storage.set(windowKey(sessionID, window.n), toJson(archivable(messages)) as Json)
       await this.#host.storage.set(indexKey(sessionID), next)
 
-      return handoffNote(next, window, requests(messages), idle)
+      return handoffNote(next, window, requests(messages), idle, event.result !== undefined)
     })
 
     // A summary an earlier hook supplied is kept, with the note after it.
