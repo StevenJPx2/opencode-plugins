@@ -145,6 +145,35 @@ test("ask_previous answers from the archived window, with no tools and a cache b
   expect(archived.at(-1)).toEqual(assistant("Done."))
 })
 
+test("the archive's cache breakpoint takes the configured cache lifetime, the model's over its provider's", async () => {
+  const fake = await setup()
+  const lastHint = () => (fake.generated.at(-1)?.messages.at(-2) as MessageLike).content.at(-1)
+
+  await fake.compact(WINDOW_ONE)
+  // As in the user's config: a 1h lifetime on the provider, which OpenCode puts on its own breakpoints.
+  fake.cache.provider = "1h"
+  fake.cache.enforced = "1h"
+  await fake.call("ask_previous", { question: "Which port?" })
+
+  expect(lastHint()).toEqual({ type: "text", text: "Done.", cache: { type: "ephemeral", ttl: "1h" } })
+
+  fake.cache.model = "5m"
+  fake.cache.enforced = undefined
+  await fake.call("ask_previous", { question: "Which port?" })
+
+  expect(lastHint()).toEqual({ type: "text", text: "Done.", cache: { type: "ephemeral", ttl: "5m" } })
+})
+
+test("a provider that rejects the breakpoint is asked again without one", async () => {
+  const fake = await setup()
+
+  await fake.compact(WINDOW_ONE)
+  fake.cache.enforced = "1h"
+
+  expect(await fake.call("ask_previous", { question: "Which port?" })).toBe("Window 1 answers:\n\nanswer #1")
+  expect(fake.generated[0]?.messages.slice(0, -1)).toEqual(fake.storage.get(windowKey(SESSION, 1)) as MessageLike[])
+})
+
 test("ask_previous can ask an older window, and parallel questions each reach their own window", async () => {
   const fake = await setup()
 

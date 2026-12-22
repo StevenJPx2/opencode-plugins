@@ -57,7 +57,9 @@ try {
   const note = compactions.at(-1)
   check(compactions.length === 1, `exactly one compaction while idle (found ${compactions.length})`)
   check(note?.status === "completed", `it completed (${note?.status})`)
-  check((note?.summary ?? "").startsWith("## Context handoff") && (note?.summary ?? "").includes("sat idle past its prompt cache lifetime"), "its summary is an idle handoff note")
+  // With background compaction OpenCode may write the note ahead of time, before the session went idle; then it does not
+  // say why the handoff happened.
+  check((note?.summary ?? "").startsWith("## Context handoff"), "its summary is a handoff note")
   check(usageOf(compactions).cost === 0 && (note?.tokens?.output ?? 0) === 0, "the handoff made no model call")
   check(afterIdle.filter((message) => message.type === "assistant").length === beforeIdle.filter((message) => message.type === "assistant").length, "no turn started by itself")
 

@@ -20,6 +20,9 @@ export function fakeHost() {
   const compacted: string[] = []
   const sessions = new Map<string, { parentID?: string; directory: string }>([[SESSION, { directory: DIRECTORY }]])
   let wake = () => {}
+  // The cache lifetimes configured for the session's model, and the one OpenCode's own breakpoints use, which a
+  // breakpoint the hook adds must not be shorter than, as on Anthropic.
+  const cache: { provider?: string; model?: string; enforced?: string } = {}
 
   async function* subscribe({ signal }: { signal: AbortSignal }): AsyncGenerator<Event> {
     while (!signal.aborted) {
@@ -39,8 +42,13 @@ export function fakeHost() {
 
   const live: MessageLike[] = [{ role: "user", content: [{ type: "text", text: "the current window" }] }]
 
+  const MODEL = { providerID: "anthropic", id: "claude-opus-5-5" }
+  const settings = (ttl: string | undefined) => (ttl === undefined ? {} : { settings: { cache: { ttl } } })
+
   const host = {
     location: { directory: DIRECTORY },
+    model: { list: async () => ({ data: [{ ...MODEL, ...settings(cache.model) }, { providerID: "anthropic", id: "other", ...settings("24h") }] }) },
+    provider: { get: async ({ providerID }: { providerID: string }) => ({ data: { id: providerID, ...settings(cache.provider) } }) },
     event: { subscribe },
     storage: {
       get: async (key: string) => storage.get(key),
@@ -67,12 +75,20 @@ export function fakeHost() {
       generate: async ({ sessionID, prompt }: { sessionID: string; prompt: string }) => {
         const event = {
           sessionID,
+          model: MODEL,
           system: [],
           messages: [...live, { role: "user", content: [{ type: "text", text: prompt }] }],
           tools: { read: { description: "", input: {} }, bash: { description: "", input: {} } },
         }
 
         await hooks.get("generate")?.(event)
+
+        const hints = (event.messages as MessageLike[]).flatMap((message) => message.content.flatMap((part) => ("cache" in part ? [part.cache as { ttl?: string }] : [])))
+
+        if (cache.enforced !== undefined && hints.some((hint) => hint.ttl !== cache.enforced)) {
+          throw new Error(`messages.1.content.0.cache_control.ttl: a ttl='${cache.enforced}' cache_control block must not come after a ttl='5m' cache_control block.`)
+        }
+
         generated.push({ sessionID, prompt, messages: event.messages, tools: Object.keys(event.tools) })
 
         return { text: `answer #${generated.length}`, tokens: {}, cost: 0 }
@@ -113,5 +129,5 @@ export function fakeHost() {
 
   const deleted = (sessionID: string): void => emit("session.deleted", sessionID)
 
-  return { host: host as unknown as Host, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted }
+  return { host: host as unknown as Host, cache, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted }
 }

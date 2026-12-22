@@ -44,6 +44,8 @@ export interface InstanceOptions {
   readonly turnTimeoutMs: number
   /** Compaction settings laid over the defaults, such as `{ background: true, buffer: "65%" }`. */
   readonly compaction?: Readonly<Record<string, unknown>>
+  /** Settings for the model's provider, such as `{ cache: { ttl: "1h" } }`. */
+  readonly providerSettings?: Readonly<Record<string, unknown>>
 }
 
 export class Instance {
@@ -188,7 +190,7 @@ export function instanceConfig(options: Omit<InstanceOptions, "scratch" | "turnT
     $schema: "https://opencode.ai/config.json",
     model: `${options.model.providerID}/${options.model.id}`,
     plugins: options.plugins,
-    providers: { [options.model.providerID]: { models: { [options.model.id]: { limit } } } },
+    providers: { [options.model.providerID]: { ...(options.providerSettings ? { settings: options.providerSettings } : {}), models: { [options.model.id]: { limit } } } },
     compaction: { auto: true, background: false, keep: { tokens: options.keepTokens }, ...options.compaction },
     permissions: DENIED_ACTIONS.map(action => ({ action, resource: "*", effect: "deny" })),
   }

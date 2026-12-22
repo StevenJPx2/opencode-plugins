@@ -59,7 +59,8 @@ The user's requests in window 2, oldest first:
 
 When you come back to a session after its prompt cache has expired, the next request reads the whole context again at
 the uncached price. A handoff makes no model call, so the plugin hands an idle session off while nobody is waiting.
-The next request then reads only the note and the recent messages. The note opens by saying the session sat idle.
+The next request then reads only the note and the recent messages. The note opens by saying the session sat idle,
+unless background compaction already wrote it ahead of time.
 
 - The clock starts when a session finishes work and stops when it starts again.
 - Only a session you prompted since its last idle handoff qualifies, so a quiet session is handed off once.
@@ -109,6 +110,10 @@ and a 128k window. It confirmed:
 - Interviews read the archive from the prompt cache once the first one has written it. That is why the hook puts a
   cache breakpoint after the archive. Without it, every question wrote the whole window to the cache again: two
   questions cost about $1.07.
+- The breakpoint takes the cache lifetime OpenCode uses for the model (`settings.cache.ttl` on the model, else its
+  provider). With `ttl: "1h"` set, a breakpoint left at the default 5 minutes made Anthropic reject every interview
+  ("a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block"). If a provider still rejects the
+  breakpoint, the question is asked again without one. [`ask.ts`](../../experiments/handoff/ask.ts) checks this live.
 
 - [Live runs](../../experiments/handoff#live-runs-many-handoffs-in-one-session) of up to 18 handoffs in one session, with
   background compaction and a 65% buffer: every handoff wrote its note and kept the recent messages. Recall matched

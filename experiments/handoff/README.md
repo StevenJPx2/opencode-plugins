@@ -85,6 +85,13 @@ started by itself, and the first message's fact still answered afterwards.
 bun experiments/handoff/idle.ts
 ```
 
+`ask.ts` does the same with `settings.cache.ttl: "1h"` on the provider, then has the agent call `ask_previous` twice. Before
+the fix both calls failed with Anthropic's `cache_control.ttl` ordering error; after it both complete.
+
+```sh
+bun experiments/handoff/ask.ts
+```
+
 ## Run it
 
 ```sh

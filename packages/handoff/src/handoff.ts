@@ -21,11 +21,11 @@ import {
 import { IdleWatch, type IdleOptions } from "./idle.ts"
 
 /** The parts of the plugin context this plugin uses. */
-export type Host = Pick<Plugin.Context, "storage" | "session" | "tool" | "event" | "location">
+export type Host = Pick<Plugin.Context, "storage" | "session" | "tool" | "event" | "location" | "model" | "provider">
 
 type Json = Parameters<Host["storage"]["set"]>[1]
 
-type Interview = { readonly window: number; readonly prompt: string }
+type Interview = { readonly window: number; readonly prompt: string; readonly breakpoint: boolean }
 
 export class Handoff {
   readonly #host: Host
@@ -77,7 +77,9 @@ export class Handoff {
     const archived = parseWindow(await this.#host.storage.get(windowKey(sessionID, interview.window)), interview.window)
     const question: MessageLike = { role: "user", content: [{ type: "text", text: interview.prompt }] }
 
-    event.messages = [...withCacheBreakpoint(archived), question] as unknown as typeof event.messages
+    const transcript = interview.breakpoint ? withCacheBreakpoint(archived, await cacheTtl(this.#host, event.model)) : archived
+
+    event.messages = [...transcript, question] as unknown as typeof event.messages
 
     for (const name of Object.keys(event.tools)) delete event.tools[name]
   }
@@ -98,10 +100,19 @@ export class Handoff {
     return this.#serial(`ask:${sessionID}`, async () => {
       const prompt = interviewPrompt(window, question)
 
-      this.#interviews.set(sessionID, { window, prompt })
+      const generate = async (breakpoint: boolean) => {
+        this.#interviews.set(sessionID, { window, prompt, breakpoint })
+
+        return this.#host.session.generate({ sessionID, prompt })
+      }
 
       try {
-        const answer = await this.#host.session.generate({ sessionID, prompt })
+        // A provider that rejects the breakpoint gets the question again without one; it costs the cache, not the answer.
+        const answer = await generate(true).catch((error: unknown) => {
+          if (!/cache_control|cache control|ttl/i.test(String((error as Error)?.message ?? error))) throw error
+
+          return generate(false)
+        })
 
         return `Window ${window} answers:\n\n${answer.text}`
       } finally {
@@ -149,6 +160,25 @@ export class Handoff {
 }
 
 const CHARS_PER_TOKEN = 4
+
+type CacheSettings = { readonly settings?: { readonly cache?: { readonly ttl?: string } } }
+
+/** The prompt-cache lifetime OpenCode requests for this model: the model's setting, else its provider's, else none. */
+async function cacheTtl(host: Host, model: { readonly id: unknown; readonly providerID: unknown }): Promise<string | undefined> {
+  try {
+    const providerID = String(model.providerID)
+    const models = await host.model.list()
+    const info = models.data.find((candidate) => String(candidate.providerID) === providerID && String(candidate.id) === String(model.id)) as CacheSettings | undefined
+
+    if (info?.settings?.cache?.ttl !== undefined) return info.settings.cache.ttl
+
+    const provider = await host.provider.get({ providerID } as Parameters<Host["provider"]["get"]>[0])
+
+    return (provider.data as CacheSettings).settings?.cache?.ttl
+  } catch {
+    return undefined
+  }
+}
 
 /** Every plugin instance sees every session's events; act only on this location's top-level sessions. */
 async function eligible(host: Host, sessionID: string, minTokens: number): Promise<boolean> {

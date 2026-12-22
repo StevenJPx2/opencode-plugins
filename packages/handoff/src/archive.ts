@@ -65,14 +65,18 @@ export function archivable(messages: readonly MessageLike[]): MessageLike[] {
   }))
 }
 
-/** The transcript with a prompt-cache breakpoint on its last part, so later interviews of the same window read it from the cache. */
-export function withCacheBreakpoint(messages: readonly MessageLike[]): MessageLike[] {
+/**
+ * The transcript with a prompt-cache breakpoint on its last part, so later interviews of the same window read it from the
+ * cache. `ttl` must match the lifetime OpenCode gives its own breakpoints: Anthropic rejects a request whose longer-lived
+ * breakpoint comes after a shorter-lived one.
+ */
+export function withCacheBreakpoint(messages: readonly MessageLike[], ttl?: string): MessageLike[] {
   const last = messages.at(-1)
   const part = last?.content.at(-1)
 
   if (last === undefined || part === undefined) return [...messages]
 
-  return [...messages.slice(0, -1), { ...last, content: [...last.content.slice(0, -1), { ...part, cache: { type: "ephemeral" } }] }]
+  return [...messages.slice(0, -1), { ...last, content: [...last.content.slice(0, -1), { ...part, cache: ttl === undefined ? { type: "ephemeral" } : { type: "ephemeral", ttl } }] }]
 }
 
 /** A value as plain JSON, with any binary data that is left replaced by a placeholder. */
