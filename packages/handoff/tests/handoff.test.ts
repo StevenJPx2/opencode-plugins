@@ -25,9 +25,9 @@ const running: (() => void)[] = []
 
 afterEach(() => running.splice(0).forEach((stop) => stop()))
 
-async function setup() {
+async function setup(askModel?: { providerID: string; id: string }) {
   const fake = fakeHost()
-  const { stop } = await register(fake.host, () => 1_000)
+  const { stop } = await register(fake.host, () => 1_000, { afterMs: undefined, minTokens: 0, askModel })
 
   running.push(stop)
 
@@ -43,7 +43,7 @@ test("the plugin registers ask_previous and the compaction and generate hooks", 
 
   expect(plugin.id).toBe("handoff")
   expect([...fake.tools.keys()]).toEqual(["ask_previous"])
-  expect([...fake.hooks.keys()]).toEqual(["compaction", "generate"])
+  expect([...fake.hooks.keys()]).toEqual(["compaction", "generate", "experimental.model.resolve"])
 })
 
 test("a compaction archives the window and records a handoff note instead of a summary", async () => {
@@ -269,7 +269,7 @@ async function idleSetup(minTokens = 0) {
 test("a prompted session idle past the cache lifetime is handed off, and the note says why", async () => {
   const { fake, goIdle } = await idleSetup()
 
-  expect([...fake.hooks.keys()]).toEqual(["compaction", "generate", "prompt"])
+  expect([...fake.hooks.keys()]).toEqual(["compaction", "generate", "experimental.model.resolve", "prompt"])
 
   await goIdle()
 
@@ -298,4 +298,43 @@ test("child sessions, other locations and small contexts are not handed off when
   await small.goIdle()
 
   expect(small.fake.compacted).toEqual([])
+})
+
+const HAIKU = { providerID: "anthropic", id: "claude-haiku-5-5" }
+
+test("the cheaper answering model answers ask_previous; the session keeps its own model otherwise", async () => {
+  const fake = await setup(HAIKU)
+
+  await fake.compact(WINDOW_ONE)
+  await fake.call("ask_previous", { question: "Which port?" })
+
+  expect(fake.answeredBy).toEqual(["anthropic/claude-haiku-5-5"])
+  // Only interviews switch model.
+  await fake.host.session.generate({ sessionID: SESSION, prompt: "an ordinary request" } as never)
+  expect(fake.answeredBy.at(-1)).toBe("anthropic/claude-opus-5-5")
+})
+
+test("the session's model answers when the archive does not fit the cheaper model, when it fails, or for another provider", async () => {
+  const small = await setup(HAIKU)
+
+  await small.compact(WINDOW_ONE)
+  small.models.haikuWindow = 16_010
+  await small.call("ask_previous", { question: "Which port?" })
+
+  expect(small.answeredBy).toEqual(["anthropic/claude-opus-5-5"])
+
+  const failing = await setup(HAIKU)
+
+  await failing.compact(WINDOW_ONE)
+  failing.models.failing.add("claude-haiku-5-5")
+
+  expect(await failing.call("ask_previous", { question: "Which port?" })).toBe("Window 1 answers:\n\nanswer #1")
+  expect(failing.answeredBy).toEqual(["anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5"])
+
+  const other = await setup({ providerID: "openai", id: "gpt-6-mini" })
+
+  await other.compact(WINDOW_ONE)
+  await other.call("ask_previous", { question: "Which port?" })
+
+  expect(other.answeredBy).toEqual(["anthropic/claude-opus-5-5"])
 })

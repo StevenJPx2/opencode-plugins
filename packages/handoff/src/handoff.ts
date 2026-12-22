@@ -18,27 +18,68 @@ import {
   windowKey,
   withCacheBreakpoint,
 } from "./archive.ts"
-import { IdleWatch, type IdleOptions } from "./idle.ts"
+import { IdleWatch, type IdleOptions, type ModelChoice } from "./idle.ts"
 
 /** The parts of the plugin context this plugin uses. */
 export type Host = Pick<Plugin.Context, "storage" | "session" | "tool" | "event" | "location" | "model" | "provider">
 
 type Json = Parameters<Host["storage"]["set"]>[1]
 
-type Interview = { readonly window: number; readonly prompt: string; readonly breakpoint: boolean }
+type Interview = { readonly window: number; readonly prompt: string; readonly breakpoint: boolean; readonly model?: ModelChoice | undefined; answeredBy?: string }
+
+/** What ask_previous reports besides the answer: the model that answered and what the question cost. */
+export type AskMetadata = { readonly model?: string | undefined; readonly cost: number; readonly tokens: unknown }
+
+/** The window assumed for a model whose window the host does not report. */
+const UNKNOWN_WINDOW = 200_000
+/** Room kept in the answering model's window for the question and the answer. */
+const ANSWER_TOKENS = 16_000
+/** Characters per token when sizing an archive; low, so a dense one is not judged to fit when it does not. */
+const ARCHIVE_CHARS_PER_TOKEN = 3
+
+const cacheError = (error: unknown): boolean => /cache_control|cache control|ttl/i.test(String((error as Error)?.message ?? error))
 
 export class Handoff {
   readonly #host: Host
   readonly #now: () => number
+  readonly #askModel: ModelChoice | undefined
   // One interview per session at a time, so the generate hook knows which window the pending call is for.
   readonly #queues = new Map<string, Promise<unknown>>()
   readonly #interviews = new Map<string, Interview>()
   // Sessions whose next compaction is an idle handoff, so the note can say why it happened.
   readonly #idle = new Set<string>()
 
-  constructor(host: Host, now: () => number) {
+  constructor(host: Host, now: () => number, askModel?: ModelChoice) {
     this.#host = host
     this.#now = now
+    this.#askModel = askModel
+  }
+
+  /** During an interview, serve it with the cheaper answering model when it is the session's provider's. */
+  onModelResolve(event: SessionHooks["experimental.model.resolve"]): void {
+    if (event.kind !== "generate") return
+
+    const interview = this.#interviews.get(String(event.sessionID))
+
+    if (interview === undefined) return
+
+    const model = interview.model
+
+    if (model !== undefined && String(event.model.providerID) === model.providerID) event.model = { providerID: event.model.providerID, id: model.id } as typeof event.model
+
+    interview.answeredBy = `${String(event.model.providerID)}/${String(event.model.id)}`
+  }
+
+  /** The answering model, when one is set and the archive fits in its window. */
+  async #answeringModel(archive: unknown): Promise<ModelChoice | undefined> {
+    const model = this.#askModel
+
+    if (model === undefined) return undefined
+
+    const listed = await this.#host.model.list().then((models) => models.data.find((candidate) => String(candidate.providerID) === model.providerID && String(candidate.id) === model.id)).catch(() => undefined)
+    const window = (listed as { limit?: { context?: number } } | undefined)?.limit?.context ?? UNKNOWN_WINDOW
+
+    return JSON.stringify(archive ?? null).length / ARCHIVE_CHARS_PER_TOKEN + ANSWER_TOKENS <= window ? model : undefined
   }
 
   /** Archive the window that is ending and stand a handoff note where the summary would be, skipping the summary call. */
@@ -84,7 +125,7 @@ export class Handoff {
     for (const name of Object.keys(event.tools)) delete event.tools[name]
   }
 
-  async ask(sessionID: string, input: unknown): Promise<string> {
+  async ask(sessionID: string, input: unknown): Promise<{ text: string; metadata: AskMetadata }> {
     const { question, window: requested } = parseAskInput(input)
     const index = await this.#load(sessionID)
     const latest = index.windows.at(-1)
@@ -100,21 +141,40 @@ export class Handoff {
     return this.#serial(`ask:${sessionID}`, async () => {
       const prompt = interviewPrompt(window, question)
 
-      const generate = async (breakpoint: boolean) => {
-        this.#interviews.set(sessionID, { window, prompt, breakpoint })
+      const model = await this.#answeringModel(await this.#host.storage.get(windowKey(sessionID, window)))
 
-        return this.#host.session.generate({ sessionID, prompt })
+      const generate = async (breakpoint: boolean, answering: ModelChoice | undefined) => {
+        const interview: Interview = { window, prompt, breakpoint, model: answering }
+
+        this.#interviews.set(sessionID, interview)
+
+        const answer = await this.#host.session.generate({ sessionID, prompt })
+
+        return { ...answer, answeredBy: interview.answeredBy }
       }
 
-      try {
-        // A provider that rejects the breakpoint gets the question again without one; it costs the cache, not the answer.
-        const answer = await generate(true).catch((error: unknown) => {
-          if (!/cache_control|cache control|ttl/i.test(String((error as Error)?.message ?? error))) throw error
+      // A provider that rejects the breakpoint gets the question again without one; it costs the cache, not the answer.
+      const ask = (answering: ModelChoice | undefined) =>
+        generate(true, answering).catch((error: unknown) => {
+          if (!cacheError(error)) throw error
 
-          return generate(false)
+          return generate(false, answering)
         })
 
-        return `Window ${window} answers:\n\n${answer.text}`
+      try {
+        // If the cheaper model fails, the session's own model answers.
+        const answer = await ask(model).catch((error: unknown) => {
+          if (model === undefined) throw error
+
+          console.error(`[handoff] ${model.providerID}/${model.id} could not answer; asking the session's model`, error)
+
+          return ask(undefined)
+        })
+
+        return {
+          text: `Window ${window} answers:\n\n${answer.text}`,
+          metadata: { model: answer.answeredBy, cost: Number(answer.cost ?? 0), tokens: answer.tokens },
+        }
       } finally {
         this.#interviews.delete(sessionID)
       }
@@ -241,7 +301,7 @@ export async function register(
   options: IdleOptions = { afterMs: undefined, minTokens: 0 },
   later: (run: () => void, ms: number) => () => void = timer,
 ): Promise<{ handoff: Handoff; stop: () => void }> {
-  const handoff = new Handoff(host, now)
+  const handoff = new Handoff(host, now, options.askModel)
   const idle =
     options.afterMs === undefined
       ? undefined
@@ -271,12 +331,17 @@ export async function register(
         required: ["question"],
         additionalProperties: false,
       },
-      execute: async (input, context) => ({ content: await handoff.ask(String(context.sessionID), input) }),
+      execute: async (input, context) => {
+        const { text, metadata } = await handoff.ask(String(context.sessionID), input)
+
+        return { content: text, metadata }
+      },
     })
   })
 
   await host.session.hook("compaction", (event) => handoff.onCompaction(event))
   await host.session.hook("generate", (event) => handoff.onGenerate(event))
+  await host.session.hook("experimental.model.resolve", (event) => handoff.onModelResolve(event))
 
   if (idle !== undefined) await host.session.hook("prompt", (event) => idle.prompted(String(event.sessionID)))
 

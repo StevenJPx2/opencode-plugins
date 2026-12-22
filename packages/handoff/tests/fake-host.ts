@@ -23,6 +23,9 @@ export function fakeHost() {
   // The cache lifetimes configured for the session's model, and the one OpenCode's own breakpoints use, which a
   // breakpoint the hook adds must not be shorter than, as on Anthropic.
   const cache: { provider?: string; model?: string; enforced?: string } = {}
+  // Which model answered each generate call; a model in `failing` errors as a provider would.
+  const answeredBy: string[] = []
+  const models = { haikuWindow: 200_000 as number | undefined, failing: new Set<string>() }
 
   async function* subscribe({ signal }: { signal: AbortSignal }): AsyncGenerator<Event> {
     while (!signal.aborted) {
@@ -47,7 +50,7 @@ export function fakeHost() {
 
   const host = {
     location: { directory: DIRECTORY },
-    model: { list: async () => ({ data: [{ ...MODEL, ...settings(cache.model) }, { providerID: "anthropic", id: "other", ...settings("24h") }] }) },
+    model: { list: async () => ({ data: [{ ...MODEL, ...settings(cache.model) }, { providerID: "anthropic", id: "other", ...settings("24h") }, { providerID: "anthropic", id: "claude-haiku-5-5", ...(models.haikuWindow === undefined ? {} : { limit: { context: models.haikuWindow } }) }] }) },
     provider: { get: async ({ providerID }: { providerID: string }) => ({ data: { id: providerID, ...settings(cache.provider) } }) },
     event: { subscribe },
     storage: {
@@ -73,15 +76,22 @@ export function fakeHost() {
       },
       // Like OpenCode: the generate hook sees the current context plus the prompt, and may replace them.
       generate: async ({ sessionID, prompt }: { sessionID: string; prompt: string }) => {
+        const resolve = { sessionID, kind: "generate", agent: "build", model: { ...MODEL } }
+
+        await hooks.get("experimental.model.resolve")?.(resolve)
+
         const event = {
           sessionID,
-          model: MODEL,
+          model: resolve.model,
           system: [],
           messages: [...live, { role: "user", content: [{ type: "text", text: prompt }] }],
           tools: { read: { description: "", input: {} }, bash: { description: "", input: {} } },
         }
 
         await hooks.get("generate")?.(event)
+        answeredBy.push(`${resolve.model.providerID}/${resolve.model.id}`)
+
+        if (models.failing.has(resolve.model.id)) throw new Error(`${resolve.model.id} is overloaded`)
 
         const hints = (event.messages as MessageLike[]).flatMap((message) => message.content.flatMap((part) => ("cache" in part ? [part.cache as { ttl?: string }] : [])))
 
@@ -129,5 +139,5 @@ export function fakeHost() {
 
   const deleted = (sessionID: string): void => emit("session.deleted", sessionID)
 
-  return { host: host as unknown as Host, cache, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted }
+  return { host: host as unknown as Host, cache, answeredBy, models, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted }
 }

@@ -156,7 +156,10 @@ test("options: durations, minutes, off, and defaults", () => {
   expect(parseDuration(false)).toBeUndefined()
   expect(parseDuration(0)).toBeUndefined()
   expect(() => parseDuration("soon")).toThrow(new Error('idleAfter must be a duration such as "61m" or "1h", minutes as a number, or "off"; got "soon".'))
-  expect(parseOptions({})).toEqual({ afterMs: 61 * 60_000, minTokens: DEFAULT_MIN_TOKENS })
-  expect(parseOptions({ idleAfter: "6m", minTokens: 5_000 })).toEqual({ afterMs: 360_000, minTokens: 5_000 })
-  expect(parseOptions({ idleAfter: "off", minTokens: -1 })).toEqual({ afterMs: undefined, minTokens: DEFAULT_MIN_TOKENS })
+  const haiku = { providerID: "anthropic", id: "claude-haiku-5-5" }
+
+  expect(parseOptions({})).toEqual({ afterMs: 61 * 60_000, minTokens: DEFAULT_MIN_TOKENS, askModel: haiku })
+  expect(parseOptions({ idleAfter: "6m", minTokens: 5_000, askModel: "openai/gpt-6-mini" })).toEqual({ afterMs: 360_000, minTokens: 5_000, askModel: { providerID: "openai", id: "gpt-6-mini" } })
+  expect(parseOptions({ idleAfter: "off", minTokens: -1, askModel: "session" })).toEqual({ afterMs: undefined, minTokens: DEFAULT_MIN_TOKENS, askModel: undefined })
+  expect(() => parseOptions({ askModel: "haiku" })).toThrow('askModel must be "provider/model" such as "anthropic/claude-haiku-5-5", or "session"; got "haiku".')
 })

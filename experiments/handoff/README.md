@@ -86,7 +86,8 @@ bun experiments/handoff/idle.ts
 ```
 
 `ask.ts` does the same with `settings.cache.ttl: "1h"` on the provider, then has the agent call `ask_previous` twice. Before
-the fix both calls failed with Anthropic's `cache_control.ttl` ordering error; after it both complete.
+the fix both calls failed with Anthropic's `cache_control.ttl` ordering error; after it both complete. It prints the
+model, tokens and cost of each question; `ASK_MODEL=session` has the session's model answer instead of Haiku.
 
 ```sh
 bun experiments/handoff/ask.ts

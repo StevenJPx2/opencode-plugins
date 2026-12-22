@@ -2,12 +2,28 @@ const UNITS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 } as con
 
 export const DEFAULT_IDLE_AFTER = "61m"
 export const DEFAULT_MIN_TOKENS = 20_000
+export const DEFAULT_ASK_MODEL = "anthropic/claude-haiku-5-5"
+
+export type ModelChoice = { readonly providerID: string; readonly id: string }
 
 export type IdleOptions = {
   /** How long a session sits idle before it is handed off; undefined turns idle handoff off. */
   readonly afterMs: number | undefined
   /** Contexts smaller than this, estimated, are cheap to read again uncached and are left alone. */
   readonly minTokens: number
+  /** The model that answers ask_previous; undefined uses the session's own model. */
+  readonly askModel?: ModelChoice | undefined
+}
+
+/** "provider/model"; "session", "off" and false keep the session's own model. */
+export function parseModel(value: unknown): ModelChoice | undefined {
+  if (value === false || value === "off" || value === "session") return undefined
+
+  const match = typeof value === "string" ? /^([^/\s]+)\/(\S+)$/.exec(value.trim()) : null
+
+  if (match === null) throw new Error(`askModel must be "provider/model" such as "${DEFAULT_ASK_MODEL}", or "session"; got ${JSON.stringify(value)}.`)
+
+  return { providerID: match[1] as string, id: match[2] as string }
 }
 
 /** A duration such as "61m", "1h" or "90s"; "off", false and 0 turn idle handoff off. */
@@ -29,6 +45,7 @@ export function parseOptions(options: Readonly<Record<string, unknown>>): IdleOp
   return {
     afterMs: parseDuration(options.idleAfter ?? DEFAULT_IDLE_AFTER),
     minTokens: typeof minTokens === "number" && Number.isInteger(minTokens) && minTokens >= 0 ? minTokens : DEFAULT_MIN_TOKENS,
+    askModel: parseModel(options.askModel ?? DEFAULT_ASK_MODEL),
   }
 }
 

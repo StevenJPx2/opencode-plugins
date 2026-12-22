@@ -99,6 +99,30 @@ The tool calls `ctx.session.generate` on the same session. While that call is pe
 messages with window N and an interview prompt, and removes its tools. Nothing is added to the session's history.
 The tokens count toward the session's cost. Questions in one session run one at a time.
 
+### The answering model
+
+Questions are answered by `askModel`, Claude Haiku by default, not by the session's model. The
+`experimental.model.resolve` hook switches only the question's request, and only when the session's provider is the
+model's provider; any other request, and any other provider, keeps the session's model. The session's model answers
+instead when the archive, estimated at 3 characters per token, would not fit the cheaper model's window with 16k tokens
+to spare, or when the cheaper model fails. The tool's metadata records the model that answered, the cost and the tokens.
+
+Nothing is lost on caching: removing the tools already makes a question's request start differently from the
+session's, so it never read the session's cache. Each model writes its own cache of the archive.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `askModel` | `"anthropic/claude-haiku-5-5"` | `"provider/model"` that answers `ask_previous`, or `"session"` for the session's own model. |
+
+[`ask.ts`](../../experiments/handoff/ask.ts) asked one 23k-token archive two questions. Both models answered correctly:
+
+| Answered by | First question (writes the cache) | Second question (reads it) | Total |
+| --- | --- | --- | --- |
+| Claude Haiku (default) | $0.0030 | $0.0005 | $0.0035 |
+| Claude Opus (`askModel: "session"`) | $0.1201 | $0.0153 | $0.1354 |
+
+This is one check on a short archive. Haiku's recall over long archives has not been compared with Opus's.
+
 ## Tested against a live OpenCode
 
 [experiments/handoff](../../experiments/handoff) runs OpenCode 2.5.1 in isolation with `anthropic/claude-opus-5-5#low`

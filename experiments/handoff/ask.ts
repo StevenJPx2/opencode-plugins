@@ -10,6 +10,8 @@ import { failureCheck, listMessages, resolvedModel, usageOf, waitIdle } from "..
 import { exportCredential, Instance, parseModel } from "../recall/opencode.ts"
 import { codeModule, random } from "../recall/filler.ts"
 
+// ASK_MODEL=session has the session's own model answer, to compare with the default cheaper one.
+const ASK_MODEL = process.env.ASK_MODEL ?? "anthropic/claude-haiku-5-5"
 const HANDOFF_PLUGIN = resolve(import.meta.dir, "../../packages/handoff")
 const IDLE_SECONDS = 20
 const SLUG = "sentry-q7k2xv"
@@ -23,7 +25,7 @@ const scratch = mkdtempSync(join(realpathSync(tmpdir()), "handoff-ask-"))
 const { credential } = exportCredential(model.providerID, Date.now(), 15 * 60_000)
 const instance = new Instance({
   scratch, model, keepTokens: 2_000, contextLimit: window, outputLimit: 8_000, turnTimeoutMs: 600_000,
-  plugins: ["@ex-machina/opencode-anthropic-auth@2.0.0-next.6", { package: HANDOFF_PLUGIN, options: { idleAfter: `${IDLE_SECONDS}s`, minTokens: 2_000 } }],
+  plugins: ["@ex-machina/opencode-anthropic-auth@2.0.0-next.6", { package: HANDOFF_PLUGIN, options: { idleAfter: `${IDLE_SECONDS}s`, minTokens: 2_000, askModel: ASK_MODEL } }],
   compaction: { background: true, buffer: "65%" },
   providerSettings: { cache: { ttl: "1h" } },
 })
@@ -66,9 +68,14 @@ try {
   await prompt("Call ask_previous twice, one call after the other: first ask for the Sentry project slug I gave you, then ask which file I said to refactor next. Then reply with just the slug.")
   const final = await listMessages(instance, session.id)
   const turn = final.slice(afterIdle.length)
-  const calls = turn.flatMap((message) => (message.content ?? []).filter((part) => part.type === "tool" && part.name === "ask_previous")) as Array<{ state?: { status?: string; error?: { message?: string } } }>
+  const calls = turn.flatMap((message) => (message.content ?? []).filter((part) => part.type === "tool" && part.name === "ask_previous")) as Array<{ state?: { status?: string; error?: { message?: string }; metadata?: { model?: string; cost?: number; tokens?: { input?: number; output?: number; cache?: { read?: number; write?: number } } } } }>
   const reply = turn.filter((message) => message.type === "assistant").map(text).filter(Boolean).at(-1) ?? ""
-  for (const call of calls) console.log(`ask_previous: ${call.state?.status}${call.state?.error ? ` ${call.state.error.message}` : ""}`)
+  for (const call of calls) {
+    const meta = call.state?.metadata
+    console.log(`ask_previous: ${call.state?.status}${call.state?.error ? ` ${call.state.error.message}` : ""} by ${meta?.model} for $${(meta?.cost ?? 0).toFixed(4)} (input ${meta?.tokens?.input}, cache read ${meta?.tokens?.cache?.read}, cache write ${meta?.tokens?.cache?.write}, output ${meta?.tokens?.output})`)
+  }
+  const askCost = calls.reduce((sum, call) => sum + (call.state?.metadata?.cost ?? 0), 0)
+  console.log(`ask_previous total $${askCost.toFixed(4)}`)
   check(calls.length >= 2, `ask_previous was called at least twice (${calls.length})`)
   check(calls.every((call) => call.state?.status === "completed"), "every ask_previous call completed")
   check(reply.includes(SLUG), `the archive answered (reply: ${JSON.stringify(reply.slice(0, 120))})`)
