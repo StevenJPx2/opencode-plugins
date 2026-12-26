@@ -116,6 +116,20 @@ export class IdleWatch {
     state.cancel = this.#host.later(() => void this.#fire(sessionID, state, epoch), this.#afterMs)
   }
 
+  /** The session is waiting on the user to answer a question: to the cache it is idle, so the clock starts. */
+  waiting(sessionID: string): void {
+    this.idle(sessionID)
+  }
+
+  /** The user answered or dismissed the question; answering counts as being there, like a prompt. */
+  answered(sessionID: string, replied: boolean): void {
+    const state = this.#state(sessionID)
+
+    this.#cancel(state)
+
+    if (replied) state.prompted = true
+  }
+
   forget(sessionID: string): void {
     const state = this.#sessions.get(sessionID)
 

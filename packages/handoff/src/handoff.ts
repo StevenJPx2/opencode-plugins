@@ -258,12 +258,21 @@ async function eligible(host: Host, sessionID: string, minTokens: number): Promi
 
 function followEvents(host: Host, handoff: Handoff, idle: IdleWatch | undefined): () => void {
   const controller = new AbortController()
-  const types = ["session.deleted", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+  const types = [
+    "session.deleted",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
+    "form.created",
+    "form.replied",
+    "form.cancelled",
+  ] as const
 
   void (async () => {
     try {
       for await (const event of host.event.subscribe({ types: [...types], signal: controller.signal })) {
-        const sessionID = String(event.data.sessionID)
+        const sessionID = String(event.type === "form.created" ? event.data.form.sessionID : event.data.sessionID)
 
         switch (event.type) {
           case "session.deleted":
@@ -275,6 +284,16 @@ function followEvents(host: Host, handoff: Handoff, idle: IdleWatch | undefined)
             break
           case "session.execution.started":
             idle?.busy(sessionID)
+
+            break
+          // A question tool call keeps the turn running while the cache expires; its compaction steers in before the next model call.
+          case "form.created":
+            idle?.waiting(sessionID)
+
+            break
+          case "form.replied":
+          case "form.cancelled":
+            idle?.answered(sessionID, event.type === "form.replied")
 
             break
           default:

@@ -93,6 +93,14 @@ model, tokens and cost of each question; `ASK_MODEL=session` has the session's m
 bun experiments/handoff/ask.ts
 ```
 
+`question.ts` has the agent ask a question with the question tool and answers it after `idleAfter` has passed. The
+handoff runs at the answer, before the next model call, and the turn goes on from the note. `BACKGROUND=1` turns
+background compaction on; OpenCode then writes the note ahead of time and it does not say the session sat idle.
+
+```sh
+bun experiments/handoff/question.ts
+```
+
 ## Run it
 
 ```sh

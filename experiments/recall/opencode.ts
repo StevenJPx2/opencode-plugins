@@ -46,6 +46,8 @@ export interface InstanceOptions {
   readonly compaction?: Readonly<Record<string, unknown>>
   /** Settings for the model's provider, such as `{ cache: { ttl: "1h" } }`. */
   readonly providerSettings?: Readonly<Record<string, unknown>>
+  /** Actions to allow out of the ones denied by default, such as "question". */
+  readonly allow?: readonly string[]
 }
 
 export class Instance {
@@ -192,7 +194,7 @@ export function instanceConfig(options: Omit<InstanceOptions, "scratch" | "turnT
     plugins: options.plugins,
     providers: { [options.model.providerID]: { ...(options.providerSettings ? { settings: options.providerSettings } : {}), models: { [options.model.id]: { limit } } } },
     compaction: { auto: true, background: false, keep: { tokens: options.keepTokens }, ...options.compaction },
-    permissions: DENIED_ACTIONS.map(action => ({ action, resource: "*", effect: "deny" })),
+    permissions: DENIED_ACTIONS.filter(action => !options.allow?.includes(action)).map(action => ({ action, resource: "*", effect: "deny" })),
   }
 }
 

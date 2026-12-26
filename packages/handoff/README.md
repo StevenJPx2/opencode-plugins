@@ -63,6 +63,8 @@ The next request then reads only the note and the recent messages. The note open
 unless background compaction already wrote it ahead of time.
 
 - The clock starts when a session finishes work and stops when it starts again.
+- A question waiting for your answer counts as idle: the turn is still running, but the cache expires all the same.
+  The handoff is queued and runs when you answer, before the next model call. Answering counts as a prompt.
 - Only a session you prompted since its last idle handoff qualifies, so a quiet session is handed off once.
 - Child sessions (subagents), sessions in other directories, and contexts under `minTokens` are left alone.
 - Timers live in memory; a restart forgets them until the session next goes idle.
@@ -83,6 +85,10 @@ unless background compaction already wrote it ahead of time.
 A [live check](../../experiments/handoff/idle.ts) ran with `idleAfter: "20s"`. After 35 seconds idle the session had
 one completed handoff, written with no model call and with no turn started. The next prompt read 10,792 tokens
 instead of 31,132 and still answered a question about the first message.
+
+A [second check](../../experiments/handoff/question.ts) had the agent ask a question and answered it after 35 seconds.
+The handoff ran at the answer with no model call, and the turn went on reading 14,741 tokens instead of 34,828 and
+still recovered the first message's fact.
 
 ## Tools
 

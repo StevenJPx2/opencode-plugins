@@ -263,8 +263,47 @@ async function idleSetup(minTokens = 0) {
     await Bun.sleep(5)
   }
 
-  return { fake, goIdle }
+  const fire = async () => {
+    await settle(() => timers.length > 0)
+    timers.splice(0).forEach((run) => run())
+    await Bun.sleep(5)
+  }
+
+  return { fake, goIdle, fire }
 }
+
+test("a session waiting on the user to answer a question is handed off once the cache lifetime passes", async () => {
+  const { fake, fire } = await idleSetup()
+
+  await fake.hooks.get("prompt")?.({ sessionID: SESSION })
+  fake.emit("session.execution.started", SESSION)
+  fake.asked(SESSION)
+  await fire()
+
+  expect(fake.compacted).toHaveLength(1)
+  expect(fake.compacted[0]).toContain("sat idle")
+
+  // Answering counts as the user being there: the next long wait is handed off too.
+  fake.emit("form.replied", SESSION)
+  fake.asked(SESSION)
+  await fire()
+
+  expect(fake.compacted).toHaveLength(2)
+})
+
+test("a question answered before the cache lifetime passes is not handed off", async () => {
+  const { fake, fire } = await idleSetup()
+
+  await fake.hooks.get("prompt")?.({ sessionID: SESSION })
+  fake.emit("session.execution.started", SESSION)
+  fake.asked(SESSION)
+  fake.emit("form.replied", SESSION)
+  await Bun.sleep(10)
+  // The clock the question started runs out after the answer.
+  await fire()
+
+  expect(fake.compacted).toEqual([])
+})
 
 test("a prompted session idle past the cache lifetime is handed off, and the note says why", async () => {
   const { fake, goIdle } = await idleSetup()

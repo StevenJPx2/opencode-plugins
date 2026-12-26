@@ -138,6 +138,10 @@ export function fakeHost() {
   }
 
   const deleted = (sessionID: string): void => emit("session.deleted", sessionID)
+  const asked = (sessionID: string): void => {
+    pending.push({ type: "form.created", data: { form: { id: "frm_1", sessionID } } } as unknown as Event)
+    wake()
+  }
 
-  return { host: host as unknown as Host, cache, answeredBy, models, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted }
+  return { host: host as unknown as Host, cache, answeredBy, models, storage, tools, hooks, generated, compacted, sessions, live, call, compact, emit, deleted, asked }
 }
